@@ -5,6 +5,9 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.ratebook.app.BuildConfig
 import com.ratebook.app.commercial.ReleaseMetadata
+import com.ratebook.app.data.backup.FullBackupData
+import com.ratebook.app.data.backup.FullBackupManager
+import com.ratebook.app.data.backup.FullBackupParseResult
 import com.ratebook.app.data.csv.CsvBackupManager
 import com.ratebook.app.data.database.RateBookDatabase
 import com.ratebook.app.data.repository.RateBookRepository
@@ -46,7 +49,10 @@ class RateBookViewModel(application: Application) : AndroidViewModel(application
         isDebugBuild = BuildConfig.DEBUG
     )
 
-    val deviceCode: String = DeviceKeyManager.getOrCreateDeviceCode()
+    private val deviceCodeResult: Result<String> = runCatching {
+        DeviceKeyManager.getOrCreateDeviceCode()
+    }
+    val deviceCode: String = deviceCodeResult.getOrElse { "KEYSTORE-UNAVAILABLE" }
 
     private val _verifiedEntitlement = MutableStateFlow<VerifiedEntitlement?>(null)
     val verifiedEntitlement: StateFlow<VerifiedEntitlement?> = _verifiedEntitlement.asStateFlow()
@@ -54,12 +60,20 @@ class RateBookViewModel(application: Application) : AndroidViewModel(application
     private val _activationError = MutableStateFlow<String?>(null)
     val activationError: StateFlow<String?> = _activationError.asStateFlow()
 
+    private val _fullBackupPreview = MutableStateFlow<FullBackupData?>(null)
+    val fullBackupPreview: StateFlow<FullBackupData?> = _fullBackupPreview.asStateFlow()
+
     init {
-        val savedToken = licenseStore.getSavedToken()
-        if (!savedToken.isNullOrBlank()) {
-            when (val result = LicenseVerifier.verify(savedToken, deviceCode)) {
-                is LicenseVerificationResult.Valid -> _verifiedEntitlement.value = result.entitlement
-                is LicenseVerificationResult.Invalid -> _activationError.value = result.reason
+        if (deviceCodeResult.isFailure) {
+            _activationError.value =
+                "Device security keystore unavailable. Restart your phone or contact NEXOLVE."
+        } else {
+            val savedToken = licenseStore.getSavedToken()
+            if (!savedToken.isNullOrBlank()) {
+                when (val result = LicenseVerifier.verify(savedToken, deviceCode)) {
+                    is LicenseVerificationResult.Valid -> _verifiedEntitlement.value = result.entitlement
+                    is LicenseVerificationResult.Invalid -> _activationError.value = result.reason
+                }
             }
         }
     }
@@ -103,6 +117,11 @@ class RateBookViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun activateWithKey(rawKey: String) {
+        if (deviceCodeResult.isFailure) {
+            _activationError.value =
+                "Device security keystore unavailable. Cannot bind licence on this device."
+            return
+        }
         when (val result = LicenseVerifier.verify(rawKey, deviceCode)) {
             is LicenseVerificationResult.Valid -> {
                 licenseStore.saveToken(rawKey)
@@ -233,6 +252,30 @@ class RateBookViewModel(application: Application) : AndroidViewModel(application
 
     fun notifyTemplateExported() {
         _statusMessage.value = "Sample Excel/CSV template exported"
+    }
+
+    suspend fun buildFullBackupJson(): String =
+        repository.exportFullBackup(releaseMetadata.versionName)
+
+    fun previewFullBackupRestore(rawContent: String) {
+        when (val parsed = FullBackupManager.parseAndVerifyFullBackup(rawContent)) {
+            is FullBackupParseResult.Valid -> _fullBackupPreview.value = parsed.data
+            is FullBackupParseResult.Invalid -> _statusMessage.value = parsed.reason
+        }
+    }
+
+    fun dismissFullBackupPreview() {
+        _fullBackupPreview.value = null
+    }
+
+    fun confirmFullBackupRestore() {
+        val data = _fullBackupPreview.value ?: return
+        viewModelScope.launch {
+            val summary = repository.restoreFullBackup(data)
+            _fullBackupPreview.value = null
+            _statusMessage.value =
+                "Restored ${summary.restoredProducts} products & ${summary.restoredPurchases} purchases"
+        }
     }
 
     suspend fun buildProductsCsv(): String = repository.exportProductsCsv()

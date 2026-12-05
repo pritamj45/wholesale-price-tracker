@@ -1,0 +1,18 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Ledger book card -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M30,24h48c3.3,0 6,2.7 6,6v48c0,3.3 -2.7,6 -6,6H30c-3.3,0 -6,-2.7 -6,-6V30C24,26.7 26.7,24 30,24z" />
+    <!-- Ledger spine -->
+    <path
+        android:fillColor="#064E3B"
+        android:pathData="M30,24h8v60h-8c-3.3,0 -6,-2.7 -6,-6V30C24,26.7 26.7,24 30,24z" />
+    <!-- Rupee / Rate bars -->
+    <path
+        android:fillColor="#0B6E4F"
+        android:pathData="M45,38h28v6H45zM45,50h20v6H45zM45,62h26v6H45z" />
+</vector>

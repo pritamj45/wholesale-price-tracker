@@ -1,6 +1,9 @@
 package com.ratebook.app.data.repository
 
 import androidx.room.withTransaction
+import com.ratebook.app.data.backup.FullBackupData
+import com.ratebook.app.data.backup.FullBackupManager
+import com.ratebook.app.data.backup.FullRestoreSummary
 import com.ratebook.app.data.csv.CsvBackupManager
 import com.ratebook.app.data.database.RateBookDatabase
 import com.ratebook.app.data.demo.DemoDataset
@@ -155,6 +158,86 @@ class RateBookRepository(
             purchaseDao.deleteDemoPurchases()
             productDao.deleteDemoProductsWithoutRealPurchases()
         }
+    }
+
+    suspend fun exportFullBackup(appVersion: String): String {
+        val products = productDao.getAllProducts().map { it.toDomain() }
+        val purchases = purchaseDao.getAllPurchases().map { it.toDomain() }
+        return FullBackupManager.exportFullBackup(products, purchases, appVersion)
+    }
+
+    suspend fun restoreFullBackup(data: FullBackupData): FullRestoreSummary {
+        var restoredProducts = 0
+        var updatedProducts = 0
+        var restoredPurchases = 0
+        var skippedPurchases = 0
+
+        db.withTransaction {
+            val existingProducts = productDao.getAllProducts()
+                .map { it.toDomain() }
+                .filter { !it.isDemo }
+                .associateBy { CsvBackupManager.productKey(it.name, it.brandOrGrade, it.packSize) }
+                .toMutableMap()
+
+            val oldIdToLocalId = mutableMapOf<Long, Long>()
+            data.products.forEach { backupProd ->
+                val key = CsvBackupManager.productKey(
+                    backupProd.name,
+                    backupProd.brandOrGrade,
+                    backupProd.packSize
+                )
+                val existing = existingProducts[key]
+                if (existing != null) {
+                    val merged = existing.copy(
+                        defaultUnit = backupProd.defaultUnit,
+                        aliases = backupProd.aliases,
+                        isArchived = backupProd.isArchived,
+                        createdAtMillis = minOf(existing.createdAtMillis, backupProd.createdAtMillis),
+                        updatedAtMillis = maxOf(existing.updatedAtMillis, backupProd.updatedAtMillis)
+                    )
+                    productDao.updateProduct(ProductEntity.fromDomain(merged))
+                    existingProducts[key] = merged
+                    oldIdToLocalId[backupProd.id] = existing.id
+                    updatedProducts++
+                } else {
+                    val insertedId = productDao.insertProduct(
+                        ProductEntity.fromDomain(backupProd.copy(id = 0L, isDemo = false))
+                    )
+                    existingProducts[key] = backupProd.copy(id = insertedId, isDemo = false)
+                    oldIdToLocalId[backupProd.id] = insertedId
+                    restoredProducts++
+                }
+            }
+
+            val existingPurchases = purchaseDao.getAllPurchases()
+                .map { it.toDomain() }
+                .filter { !it.isDemo }
+            val existingKeys = existingPurchases.map { rec ->
+                "${rec.productId}|${rec.purchaseDateEpochDay}|${rec.costPaise}|${rec.unit.name}|${rec.supplierName.trim().lowercase()}|${rec.invoiceRef.trim().lowercase()}|${rec.createdAtMillis}"
+            }.toMutableSet()
+
+            data.purchases.forEach { backupRec ->
+                val localProductId = oldIdToLocalId[backupRec.productId] ?: return@forEach
+                val dedupKey = "$localProductId|${backupRec.purchaseDateEpochDay}|${backupRec.costPaise}|${backupRec.unit.name}|${backupRec.supplierName.trim().lowercase()}|${backupRec.invoiceRef.trim().lowercase()}|${backupRec.createdAtMillis}"
+                if (existingKeys.add(dedupKey)) {
+                    purchaseDao.insertPurchase(
+                        PurchaseRecordEntity.fromDomain(
+                            backupRec.copy(id = 0L, productId = localProductId, isDemo = false)
+                        )
+                    )
+                    restoredPurchases++
+                } else {
+                    skippedPurchases++
+                }
+            }
+        }
+
+        return FullRestoreSummary(
+            restoredProducts = restoredProducts,
+            updatedProducts = updatedProducts,
+            restoredPurchases = restoredPurchases,
+            skippedExistingPurchases = skippedPurchases
+        )
     }
 
     suspend fun exportProductsCsv(): String {

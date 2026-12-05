@@ -180,16 +180,47 @@ private fun RateBookRoot(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
+    val exportFullBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val payload = viewModel.buildFullBackupJson()
+                val written = writeTextToUriSafely(context, uri, payload)
+                if (written) {
+                    viewModel.notifyBackupSuccess("Full backup (.ratebook)")
+                } else {
+                    viewModel.notifyMessage("Backup failed: could not write file")
+                }
+            }
+        }
+    }
+
+    val restoreFullBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            val content = runCatching {
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    input.bufferedReader(Charsets.UTF_8).readText()
+                }
+            }.getOrNull().orEmpty()
+            viewModel.previewFullBackupRestore(content)
+        }
+    }
+
     val exportProductsLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("text/csv")
     ) { uri ->
         if (uri != null) {
             scope.launch {
                 val csv = viewModel.buildProductsCsv()
-                context.contentResolver.openOutputStream(uri)?.use { out ->
-                    out.write(csv.toByteArray(Charsets.UTF_8))
+                val written = writeTextToUriSafely(context, uri, csv)
+                if (written) {
+                    viewModel.notifyBackupSuccess("Products CSV")
+                } else {
+                    viewModel.notifyMessage("Export failed: could not write file")
                 }
-                viewModel.notifyBackupSuccess("Products CSV")
             }
         }
     }
@@ -200,10 +231,12 @@ private fun RateBookRoot(
         if (uri != null) {
             scope.launch {
                 val csv = viewModel.buildPurchasesCsv()
-                context.contentResolver.openOutputStream(uri)?.use { out ->
-                    out.write(csv.toByteArray(Charsets.UTF_8))
+                val written = writeTextToUriSafely(context, uri, csv)
+                if (written) {
+                    viewModel.notifyBackupSuccess("Purchase history CSV")
+                } else {
+                    viewModel.notifyMessage("Export failed: could not write file")
                 }
-                viewModel.notifyBackupSuccess("Purchase history CSV")
             }
         }
     }
@@ -213,10 +246,11 @@ private fun RateBookRoot(
     ) { uri ->
         if (uri != null) {
             val csv = viewModel.buildMerchantTemplateCsv()
-            context.contentResolver.openOutputStream(uri)?.use { out ->
-                out.write(csv.toByteArray(Charsets.UTF_8))
+            if (writeTextToUriSafely(context, uri, csv)) {
+                viewModel.notifyTemplateExported()
+            } else {
+                viewModel.notifyMessage("Template export failed")
             }
-            viewModel.notifyTemplateExported()
         }
     }
 
@@ -320,6 +354,7 @@ private fun RateBookRoot(
                 val lastBackupMillis by viewModel.lastBackupMillis.collectAsState()
                 val hasDemoData by viewModel.hasDemoData.collectAsState()
                 val csvPreview by viewModel.csvImportPreview.collectAsState()
+                val fullBackupPreview by viewModel.fullBackupPreview.collectAsState()
                 val themeStyle by viewModel.themeStyle.collectAsState()
                 val licenceLabel = verifiedEntitlement?.let {
                     "${it.planId.uppercase()} (${it.licenceId})"
@@ -332,8 +367,17 @@ private fun RateBookRoot(
                     deviceCode = viewModel.deviceCode,
                     licencePlanLabel = licenceLabel,
                     csvPreview = csvPreview,
+                    fullBackupPreview = fullBackupPreview,
                     onOpenPlans = { navController.navigate(Routes.PLANS) },
                     onOpenAbout = { navController.navigate(Routes.ABOUT) },
+                    onExportFullBackup = {
+                        exportFullBackupLauncher.launch("ratebook-backup.ratebook")
+                    },
+                    onRestoreFullBackup = {
+                        restoreFullBackupLauncher.launch(arrayOf("*/*"))
+                    },
+                    onConfirmFullBackupRestore = viewModel::confirmFullBackupRestore,
+                    onDismissFullBackupPreview = viewModel::dismissFullBackupPreview,
                     onExportProductsCsv = { exportProductsLauncher.launch("ratebook-products.csv") },
                     onExportPurchasesCsv = { exportPurchasesLauncher.launch("ratebook-purchases.csv") },
                     onDownloadMerchantTemplateCsv = {
@@ -487,4 +531,19 @@ private fun promptDeviceUnlock(
         .setAllowedAuthenticators(authenticators)
         .build()
     prompt.authenticate(info)
+}
+
+private fun writeTextToUriSafely(
+    context: android.content.Context,
+    uri: android.net.Uri,
+    content: String
+): Boolean = try {
+    val stream = context.contentResolver.openOutputStream(uri) ?: return false
+    stream.use { out ->
+        out.write(content.toByteArray(Charsets.UTF_8))
+        out.flush()
+    }
+    true
+} catch (_: Exception) {
+    false
 }

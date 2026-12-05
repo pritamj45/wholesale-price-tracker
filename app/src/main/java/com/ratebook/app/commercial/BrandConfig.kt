@@ -21,7 +21,7 @@ object BrandConfig {
     const val DEVELOPED_BY = "Developed by NEXOLVE"
 
     // Optional contact & legal metadata (leave null until real channels exist)
-    val supportEmail: String? = null
+    val supportEmail: String? = "easywaydeal@gmail.com"
     val supportPhone: String? = null
     val websiteUrl: String? = null
     val privacyPolicyUrl: String? = null

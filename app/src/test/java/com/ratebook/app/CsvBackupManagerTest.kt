@@ -211,4 +211,20 @@ class CsvBackupManagerTest {
         assertEquals(0, repeatRestorePreview.validCount)
         assertEquals(2, repeatRestorePreview.duplicateCount)
     }
+
+    @Test
+    fun `unclosed quote at EOF returns error row instead of crashing`() {
+        val brokenCsv = """
+            productName,purchaseDate,costRupees,unit
+            Toor Dal,2026-12-01,"112.00,kg
+        """.trimIndent()
+
+        val preview = CsvBackupManager.previewPurchasesCsv(
+            csvContent = brokenCsv,
+            existingProducts = emptyList(),
+            existingPurchases = emptyList()
+        )
+        assertEquals(0, preview.validCount)
+        assertEquals(1, preview.errorCount)
+    }
 }

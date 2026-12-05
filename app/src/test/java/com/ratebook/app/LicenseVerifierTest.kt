@@ -98,4 +98,16 @@ class LicenseVerifierTest {
         )
         assertTrue(result is LicenseVerificationResult.Invalid)
     }
+
+    @Test
+    fun `production embedded public key verifies token signed by offline private key`() {
+        val productionSignedToken =
+            "NXL1.djF8bnhsLWsxfHJhdGVib29rfGNvbS5yYXRlYm9vay5hcHB8TlhMLVJCLTAwMDF8RUI5QS0zRDgyLURBNTktQzZBMnxiYXNpY3wyMDI2LTEyLTA2fDE.MEYCIQDMFJfArBl-Bcgwxdk3MoCEgFzVGocmrCz4YL07GTS9NgIhAJIN0PhgDUlYFnp6xIR_fD-xn5tFLST5dFHQVX4TC3eU"
+        val result = LicenseVerifier.verify(
+            token = productionSignedToken,
+            expectedDeviceCode = "EB9A-3D82-DA59-C6A2"
+        )
+        assertTrue(result is LicenseVerificationResult.Valid)
+        assertEquals("NXL-RB-0001", (result as LicenseVerificationResult.Valid).entitlement.licenceId)
+    }
 }

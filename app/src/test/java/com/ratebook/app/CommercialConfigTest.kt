@@ -23,8 +23,9 @@ class CommercialConfigTest {
     fun `brand and release metadata reflect NEXOLVE and RateBook accurately`() {
         assertEquals("NEXOLVE", BrandConfig.COMPANY_NAME)
         assertEquals("RateBook", BrandConfig.PRODUCT_NAME)
-        assertFalse(BrandConfig.hasConfiguredContacts())
-        assertNull(BrandConfig.supportEmail)
+        assertTrue(BrandConfig.hasConfiguredContacts())
+        assertEquals("easywaydeal@gmail.com", BrandConfig.supportEmail)
+        assertNull(BrandConfig.supportPhone)
 
         val meta = ReleaseMetadata.create(
             versionName = "1.0.0",

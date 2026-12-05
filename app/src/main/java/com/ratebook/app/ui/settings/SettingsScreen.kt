@@ -30,6 +30,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.ratebook.app.data.backup.FullBackupData
 import com.ratebook.app.domain.models.CsvImportPreview
 import com.ratebook.app.domain.models.CsvRowStatus
 import com.ratebook.app.ui.theme.RateBookThemeStyle
@@ -47,8 +48,13 @@ fun SettingsScreen(
     deviceCode: String,
     licencePlanLabel: String?,
     csvPreview: CsvImportPreview?,
+    fullBackupPreview: FullBackupData?,
     onOpenPlans: () -> Unit,
     onOpenAbout: () -> Unit,
+    onExportFullBackup: () -> Unit,
+    onRestoreFullBackup: () -> Unit,
+    onConfirmFullBackupRestore: () -> Unit,
+    onDismissFullBackupPreview: () -> Unit,
     onExportProductsCsv: () -> Unit,
     onExportPurchasesCsv: () -> Unit,
     onDownloadMerchantTemplateCsv: () -> Unit,
@@ -149,16 +155,22 @@ fun SettingsScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    text = "Excel / CSV Import & Backup",
+                    text = "Full Backup (.ratebook) & Excel/CSV",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "100% offline. Share the sample Excel/CSV template with merchants, or import any merchant CSV (auto-matches columns like Item Name, Rate, Bill Date, UOM, Party).",
+                    text = "100% offline. Use Full Backup (.ratebook) to preserve all history, aliases, and audit timestamps with checksum verification, or CSV for Excel exchange.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Button(onClick = onImportPurchasesCsv, modifier = Modifier.fillMaxWidth()) {
+                Button(onClick = onExportFullBackup, modifier = Modifier.fillMaxWidth()) {
+                    Text("Export Full Backup (.ratebook)")
+                }
+                OutlinedButton(onClick = onRestoreFullBackup, modifier = Modifier.fillMaxWidth()) {
+                    Text("Restore Full Backup (.ratebook)")
+                }
+                OutlinedButton(onClick = onImportPurchasesCsv, modifier = Modifier.fillMaxWidth()) {
                     Text("Import Merchant / Backup CSV (Preview)")
                 }
                 OutlinedButton(
@@ -274,6 +286,42 @@ fun SettingsScreen(
                 }
             }
         }
+    }
+
+    if (fullBackupPreview != null) {
+        AlertDialog(
+            onDismissRequest = onDismissFullBackupPreview,
+            title = { Text("Restore Full Backup") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Integrity checksum verified (Schema v${fullBackupPreview.schemaVersion}).",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = "Products: ${fullBackupPreview.products.size} | Purchases: ${fullBackupPreview.purchases.size}",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Text(
+                        text = "Existing records are preserved and missing records will be restored safely.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = onConfirmFullBackupRestore) {
+                    Text("Restore Backup")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = onDismissFullBackupPreview) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 
     if (csvPreview != null) {

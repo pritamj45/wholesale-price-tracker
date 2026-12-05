@@ -94,7 +94,25 @@ object CsvBackupManager {
         existingProducts: List<Product>,
         existingPurchases: List<PurchaseRecord>
     ): CsvImportPreview {
-        val records = parseCsvRecords(csvContent)
+        val records = try {
+            parseCsvRecords(csvContent)
+        } catch (e: IllegalArgumentException) {
+            val errRow = CsvImportRowPreview(
+                lineNumber = 1,
+                productName = "",
+                brandOrGrade = "",
+                packSize = "",
+                purchaseDateEpochDay = null,
+                costPaise = null,
+                unit = null,
+                supplierName = "",
+                invoiceRef = "",
+                notes = "",
+                status = CsvRowStatus.ERROR,
+                message = e.message ?: "Malformed CSV"
+            )
+            return CsvImportPreview(listOf(errRow), 0, 0, 1)
+        }
         if (records.isEmpty()) {
             return CsvImportPreview(emptyList(), 0, 0, 0)
         }
@@ -489,6 +507,9 @@ object CsvBackupManager {
             i++
         }
 
+        if (inQuotes) {
+            throw IllegalArgumentException("Unclosed quoted field in CSV")
+        }
         if (currentField.isNotEmpty() || currentRow.isNotEmpty()) {
             currentRow.add(currentField.toString())
             if (currentRow.any { it.isNotBlank() }) {
