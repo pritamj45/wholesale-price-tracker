@@ -79,6 +79,7 @@ object CsvBackupManager {
 
         val headerCols = parseCsvLine(lines.first()).map { it.trim().lowercase() }
         val hasHeader = headerCols.contains("productname") || headerCols.contains("name")
+        val headerHasId = hasHeader && headerCols.firstOrNull() == "id"
         val dataStartIndex = if (hasHeader) 1 else 0
 
         val existingProductLookup = existingProducts
@@ -104,9 +105,9 @@ object CsvBackupManager {
             val lineNumber = idx + 1
             val cols = parseCsvLine(lines[idx])
 
-            // Supports both exported 13-col format (with id) and simplified 8-col format:
+            // Supports both exported 13-col format (with id) and simplified 8+ col format:
             // productName,brandOrGrade,packSize,purchaseDate,costRupees,unit,supplierName,invoiceRef[,notes]
-            val offset = if (cols.size >= 11 && cols[0].trim().toLongOrNull() != null) 1 else 0
+            val offset = if (headerHasId || (cols.size >= 10 && cols[0].trim().toLongOrNull() != null)) 1 else 0
             val productName = cols.getOrNull(offset)?.trim().orEmpty()
             val brandOrGrade = cols.getOrNull(offset + 1)?.trim().orEmpty()
             val packSize = cols.getOrNull(offset + 2)?.trim().orEmpty()
