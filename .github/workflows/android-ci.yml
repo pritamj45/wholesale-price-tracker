@@ -32,7 +32,24 @@ jobs:
       - name: Build debug APK
         run: gradle assembleDebug
 
-      - name: Build unsigned release APK check
+      - name: Decode release keystore (if configured)
+        id: release_signing
+        env:
+          RATEBOOK_KEYSTORE_B64: ${{ secrets.RATEBOOK_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$RATEBOOK_KEYSTORE_B64" ]; then
+            echo "$RATEBOOK_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/ratebook-release.jks"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build release APK (R8 minified)
+        env:
+          RATEBOOK_KEYSTORE_PATH: ${{ steps.release_signing.outputs.signed == 'true' && format('{0}/ratebook-release.jks', runner.temp) || '' }}
+          RATEBOOK_KEYSTORE_PASSWORD: ${{ secrets.RATEBOOK_KEYSTORE_PASSWORD }}
+          RATEBOOK_KEY_ALIAS: ${{ secrets.RATEBOOK_KEY_ALIAS }}
+          RATEBOOK_KEY_PASSWORD: ${{ secrets.RATEBOOK_KEY_PASSWORD }}
         run: gradle assembleRelease
 
       - name: Upload Debug APK artifact
@@ -40,4 +57,12 @@ jobs:
         with:
           name: ratebook-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+
+      - name: Upload Signed Release APK artifact
+        if: steps.release_signing.outputs.signed == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ratebook-release-apk
+          path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error

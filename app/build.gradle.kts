@@ -46,6 +46,17 @@ android {
             enableV1Signing = true
             enableV2Signing = true
         }
+        create("release") {
+            val ksPath = System.getenv("RATEBOOK_KEYSTORE_PATH")
+            if (!ksPath.isNullOrBlank()) {
+                storeFile = file(ksPath)
+                storePassword = System.getenv("RATEBOOK_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("RATEBOOK_KEY_ALIAS")
+                keyPassword = System.getenv("RATEBOOK_KEY_PASSWORD")
+                enableV1Signing = true
+                enableV2Signing = true
+            }
+        }
     }
 
     buildTypes {
@@ -53,6 +64,10 @@ android {
             signingConfig = signingConfigs.getByName("debug")
         }
         release {
+            val ksPath = System.getenv("RATEBOOK_KEYSTORE_PATH")
+            if (!ksPath.isNullOrBlank()) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
