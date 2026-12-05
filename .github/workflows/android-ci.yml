@@ -32,6 +32,9 @@ jobs:
       - name: Build debug APK
         run: gradle assembleDebug
 
+      - name: Build unsigned release APK check
+        run: gradle assembleRelease
+
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4
         with:

@@ -133,4 +133,82 @@ class CsvBackupManagerTest {
         assertEquals(5, preview.validCount)
         assertEquals(0, preview.errorCount)
     }
+
+    @Test
+    fun `quoted multiline notes and CRLF with UTF8 BOM parse cleanly`() {
+        val product = Product(
+            id = 1L,
+            name = "Toor Dal",
+            brandOrGrade = "Fatka",
+            packSize = "30 kg bag"
+        )
+        val purchase = PurchaseRecord(
+            id = 10L,
+            productId = 1L,
+            purchaseDateEpochDay = LocalDate.of(2026, 12, 1).toEpochDay(),
+            costPaise = 11200L,
+            unit = PurchaseUnit.KILOGRAM,
+            notes = "Line 1 note\nLine 2 \"quoted\", extra",
+            isInvalidated = true,
+            invalidationReason = "Wrong bag\nre-entered",
+            createdAtMillis = 555111L
+        )
+        val exported = "\uFEFF" + CsvBackupManager.exportPurchasesCsv(listOf(product), listOf(purchase))
+            .replace("\n", "\r\n")
+
+        val preview = CsvBackupManager.previewPurchasesCsv(
+            csvContent = exported,
+            existingProducts = emptyList(),
+            existingPurchases = emptyList()
+        )
+        assertEquals(1, preview.validCount)
+        assertEquals(0, preview.errorCount)
+        assertEquals("Line 1 note\nLine 2 \"quoted\", extra", preview.rows[0].notes)
+        assertEquals("Wrong bag\nre-entered", preview.rows[0].invalidationReason)
+        assertTrue(preview.rows[0].isInvalidated)
+    }
+
+    @Test
+    fun `two legitimate same-day purchases with blank invoiceRef are preserved`() {
+        val product = Product(id = 1L, name = "Sugar", brandOrGrade = "M-30", packSize = "50 kg bag")
+        val day = LocalDate.of(2026, 12, 2).toEpochDay()
+        val p1 = PurchaseRecord(
+            id = 1L,
+            productId = 1L,
+            purchaseDateEpochDay = day,
+            costPaise = 202000L,
+            unit = PurchaseUnit.BAG,
+            supplierName = "Deccan Sugar",
+            invoiceRef = "",
+            createdAtMillis = 1000L
+        )
+        val p2 = PurchaseRecord(
+            id = 2L,
+            productId = 1L,
+            purchaseDateEpochDay = day,
+            costPaise = 202000L,
+            unit = PurchaseUnit.BAG,
+            supplierName = "Deccan Sugar",
+            invoiceRef = "",
+            createdAtMillis = 2000L
+        )
+
+        val exported = CsvBackupManager.exportPurchasesCsv(listOf(product), listOf(p1, p2))
+        val freshRestorePreview = CsvBackupManager.previewPurchasesCsv(
+            csvContent = exported,
+            existingProducts = emptyList(),
+            existingPurchases = emptyList()
+        )
+        assertEquals(2, freshRestorePreview.validCount)
+        assertEquals(0, freshRestorePreview.duplicateCount)
+
+        // Re-importing the exact same RateBook backup is idempotent
+        val repeatRestorePreview = CsvBackupManager.previewPurchasesCsv(
+            csvContent = exported,
+            existingProducts = listOf(product),
+            existingPurchases = listOf(p1, p2)
+        )
+        assertEquals(0, repeatRestorePreview.validCount)
+        assertEquals(2, repeatRestorePreview.duplicateCount)
+    }
 }

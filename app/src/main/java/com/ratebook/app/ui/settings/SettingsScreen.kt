@@ -44,7 +44,11 @@ fun SettingsScreen(
     appLockEnabled: Boolean,
     themeStyle: RateBookThemeStyle,
     hasDemoData: Boolean,
+    deviceCode: String,
+    licencePlanLabel: String?,
     csvPreview: CsvImportPreview?,
+    onOpenPlans: () -> Unit,
+    onOpenAbout: () -> Unit,
     onExportProductsCsv: () -> Unit,
     onExportPurchasesCsv: () -> Unit,
     onDownloadMerchantTemplateCsv: () -> Unit,
@@ -234,6 +238,40 @@ fun SettingsScreen(
                     checked = appLockEnabled,
                     onCheckedChange = onToggleAppLock
                 )
+            }
+        }
+        ElevatedCard(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp)
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "Plans, Licence & About",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "Licence: ${licencePlanLabel ?: "Not activated"} · Device: $deviceCode",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = onOpenPlans,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Plans & Pricing")
+                    }
+                    OutlinedButton(
+                        onClick = onOpenAbout,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("About RateBook")
+                    }
+                }
             }
         }
     }

@@ -3,6 +3,8 @@ package com.ratebook.app.ui
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.ratebook.app.BuildConfig
+import com.ratebook.app.commercial.ReleaseMetadata
 import com.ratebook.app.data.csv.CsvBackupManager
 import com.ratebook.app.data.database.RateBookDatabase
 import com.ratebook.app.data.repository.RateBookRepository
@@ -13,6 +15,11 @@ import com.ratebook.app.domain.models.ProductWithLatestPurchase
 import com.ratebook.app.domain.models.PurchaseRecord
 import com.ratebook.app.domain.models.PurchaseUnit
 import com.ratebook.app.domain.usecases.ProductSearchMatcher
+import com.ratebook.app.licensing.DeviceKeyManager
+import com.ratebook.app.licensing.LicenseStore
+import com.ratebook.app.licensing.LicenseVerificationResult
+import com.ratebook.app.licensing.LicenseVerifier
+import com.ratebook.app.licensing.VerifiedEntitlement
 import com.ratebook.app.ui.theme.RateBookThemeStyle
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -28,6 +35,34 @@ class RateBookViewModel(application: Application) : AndroidViewModel(application
     private val db = RateBookDatabase.getInstance(application)
     private val repository = RateBookRepository(db)
     private val prefs = SettingsPreferences(application)
+    private val licenseStore = LicenseStore(application)
+
+    val releaseMetadata: ReleaseMetadata = ReleaseMetadata.create(
+        versionName = BuildConfig.VERSION_NAME,
+        buildNumber = BuildConfig.VERSION_CODE,
+        buildDateUtc = BuildConfig.BUILD_DATE_UTC,
+        rawReleaseDate = BuildConfig.RELEASE_DATE,
+        commitSha = BuildConfig.GIT_COMMIT_SHA,
+        isDebugBuild = BuildConfig.DEBUG
+    )
+
+    val deviceCode: String = DeviceKeyManager.getOrCreateDeviceCode()
+
+    private val _verifiedEntitlement = MutableStateFlow<VerifiedEntitlement?>(null)
+    val verifiedEntitlement: StateFlow<VerifiedEntitlement?> = _verifiedEntitlement.asStateFlow()
+
+    private val _activationError = MutableStateFlow<String?>(null)
+    val activationError: StateFlow<String?> = _activationError.asStateFlow()
+
+    init {
+        val savedToken = licenseStore.getSavedToken()
+        if (!savedToken.isNullOrBlank()) {
+            when (val result = LicenseVerifier.verify(savedToken, deviceCode)) {
+                is LicenseVerificationResult.Valid -> _verifiedEntitlement.value = result.entitlement
+                is LicenseVerificationResult.Invalid -> _activationError.value = result.reason
+            }
+        }
+    }
 
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
@@ -61,6 +96,29 @@ class RateBookViewModel(application: Application) : AndroidViewModel(application
     val lastBackupMillis: StateFlow<Long> = prefs.lastBackupMillis
     val appLockEnabled: StateFlow<Boolean> = prefs.appLockEnabled
     val themeStyle: StateFlow<RateBookThemeStyle> = prefs.themeStyle
+    val hasSeenWelcome: StateFlow<Boolean> = prefs.hasSeenWelcome
+
+    fun markWelcomeSeen() {
+        prefs.markWelcomeSeen()
+    }
+
+    fun activateWithKey(rawKey: String) {
+        when (val result = LicenseVerifier.verify(rawKey, deviceCode)) {
+            is LicenseVerificationResult.Valid -> {
+                licenseStore.saveToken(rawKey)
+                _verifiedEntitlement.value = result.entitlement
+                _activationError.value = null
+                _statusMessage.value = "RateBook activated (${result.entitlement.planId.uppercase()})"
+            }
+            is LicenseVerificationResult.Invalid -> {
+                _activationError.value = result.reason
+            }
+        }
+    }
+
+    fun notifyMessage(message: String) {
+        _statusMessage.value = message
+    }
 
     fun updateSearchQuery(query: String) {
         _searchQuery.value = query

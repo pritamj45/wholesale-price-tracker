@@ -44,6 +44,10 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.ratebook.app.ui.commercial.AboutScreen
+import com.ratebook.app.ui.commercial.ActivationScreen
+import com.ratebook.app.ui.commercial.PlansScreen
+import com.ratebook.app.ui.commercial.WelcomeScreen
 import com.ratebook.app.ui.products.ProductsScreen
 import com.ratebook.app.ui.purchases.AddPurchaseScreen
 import com.ratebook.app.ui.purchases.PurchaseHistoryScreen
@@ -72,6 +76,9 @@ private object Routes {
     const val SETTINGS = "settings"
     const val HISTORY = "history/{productId}"
     const val ADD_PURCHASE = "add_purchase?productId={productId}"
+    const val PLANS = "plans"
+    const val ABOUT = "about"
+    const val WELCOME = "welcome"
 }
 
 @Composable
@@ -79,7 +86,12 @@ private fun RateBookRoot(
     activity: FragmentActivity,
     viewModel: RateBookViewModel = viewModel()
 ) {
+    val hasSeenWelcome by viewModel.hasSeenWelcome.collectAsState()
+    val verifiedEntitlement by viewModel.verifiedEntitlement.collectAsState()
+    val activationError by viewModel.activationError.collectAsState()
     val appLockEnabled by viewModel.appLockEnabled.collectAsState()
+
+    var showPlansOverlay by remember { mutableStateOf(false) }
     var isUnlocked by remember { mutableStateOf(!appLockEnabled) }
 
     LaunchedEffect(appLockEnabled) {
@@ -88,6 +100,58 @@ private fun RateBookRoot(
         }
     }
 
+    val snackbarHostState = remember { SnackbarHostState() }
+    val statusMessage by viewModel.statusMessage.collectAsState()
+
+    LaunchedEffect(statusMessage) {
+        val msg = statusMessage
+        if (msg != null) {
+            snackbarHostState.showSnackbar(msg)
+            viewModel.clearStatusMessage()
+        }
+    }
+
+    if (showPlansOverlay) {
+        Scaffold(snackbarHost = { SnackbarHost(snackbarHostState) }) { padding ->
+            Box(modifier = Modifier.padding(padding)) {
+                PlansScreen(
+                    releaseMetadata = viewModel.releaseMetadata,
+                    onBack = { showPlansOverlay = false },
+                    onSummaryCopied = { viewModel.notifyMessage("Enquiry summary copied") }
+                )
+            }
+        }
+        return
+    }
+
+    // 1. First-launch commercial welcome (shown once, revisitable later from About/Settings)
+    if (!hasSeenWelcome) {
+        WelcomeScreen(
+            onGetStarted = { viewModel.markWelcomeSeen() },
+            onExplorePlans = {
+                viewModel.markWelcomeSeen()
+                showPlansOverlay = true
+            }
+        )
+        return
+    }
+
+    // 2. Offline ECDSA device-bound activation gate
+    if (verifiedEntitlement == null) {
+        Scaffold(snackbarHost = { SnackbarHost(snackbarHostState) }) { padding ->
+            ActivationScreen(
+                deviceCode = viewModel.deviceCode,
+                errorMessage = activationError,
+                onActivate = viewModel::activateWithKey,
+                onExplorePlans = { showPlansOverlay = true },
+                onDeviceCodeCopied = { viewModel.notifyMessage("Device code copied") },
+                modifier = Modifier.padding(padding)
+            )
+        }
+        return
+    }
+
+    // 3. Optional local biometric/device-credential app lock
     if (appLockEnabled && !isUnlocked) {
         LaunchedEffect(Unit) {
             promptDeviceUnlock(activity) { success ->
@@ -113,18 +177,8 @@ private fun RateBookRoot(
     }
 
     val navController = rememberNavController()
-    val snackbarHostState = remember { SnackbarHostState() }
-    val statusMessage by viewModel.statusMessage.collectAsState()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-
-    LaunchedEffect(statusMessage) {
-        val msg = statusMessage
-        if (msg != null) {
-            snackbarHostState.showSnackbar(msg)
-            viewModel.clearStatusMessage()
-        }
-    }
 
     val exportProductsLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("text/csv")
@@ -267,12 +321,19 @@ private fun RateBookRoot(
                 val hasDemoData by viewModel.hasDemoData.collectAsState()
                 val csvPreview by viewModel.csvImportPreview.collectAsState()
                 val themeStyle by viewModel.themeStyle.collectAsState()
+                val licenceLabel = verifiedEntitlement?.let {
+                    "${it.planId.uppercase()} (${it.licenceId})"
+                }
                 SettingsScreen(
                     lastBackupMillis = lastBackupMillis,
                     appLockEnabled = appLockEnabled,
                     themeStyle = themeStyle,
                     hasDemoData = hasDemoData,
+                    deviceCode = viewModel.deviceCode,
+                    licencePlanLabel = licenceLabel,
                     csvPreview = csvPreview,
+                    onOpenPlans = { navController.navigate(Routes.PLANS) },
+                    onOpenAbout = { navController.navigate(Routes.ABOUT) },
                     onExportProductsCsv = { exportProductsLauncher.launch("ratebook-products.csv") },
                     onExportPurchasesCsv = { exportPurchasesLauncher.launch("ratebook-purchases.csv") },
                     onDownloadMerchantTemplateCsv = {
@@ -296,6 +357,37 @@ private fun RateBookRoot(
                     onToggleAppLock = viewModel::setAppLockEnabled,
                     onLoadDemoData = viewModel::loadDemoData,
                     onClearDemoData = viewModel::clearDemoData
+                )
+            }
+
+            composable(Routes.PLANS) {
+                PlansScreen(
+                    releaseMetadata = viewModel.releaseMetadata,
+                    onBack = { navController.popBackStack() },
+                    onSummaryCopied = { viewModel.notifyMessage("Enquiry summary copied") }
+                )
+            }
+
+            composable(Routes.ABOUT) {
+                val licenceLabel = verifiedEntitlement?.let {
+                    "${it.planId.uppercase()} (${it.licenceId})"
+                }
+                AboutScreen(
+                    releaseMetadata = viewModel.releaseMetadata,
+                    licencePlanLabel = licenceLabel,
+                    onBack = { navController.popBackStack() },
+                    onOpenPlans = { navController.navigate(Routes.PLANS) },
+                    onRevisitWelcome = { navController.navigate(Routes.WELCOME) }
+                )
+            }
+
+            composable(Routes.WELCOME) {
+                WelcomeScreen(
+                    onGetStarted = { navController.popBackStack() },
+                    onExplorePlans = {
+                        navController.popBackStack()
+                        navController.navigate(Routes.PLANS)
+                    }
                 )
             }
 

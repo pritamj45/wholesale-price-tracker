@@ -189,7 +189,20 @@ class RateBookRepository(
 
             preview.rows.filter { it.status == CsvRowStatus.VALID_NEW }.forEach { row ->
                 val key = CsvBackupManager.productKey(row.productName, row.brandOrGrade, row.packSize)
-                val productId = existingProducts[key]?.id ?: run {
+                val existingProduct = existingProducts[key]
+                val productId = if (existingProduct != null) {
+                    if (row.isProductOnly) {
+                        val updated = existingProduct.copy(
+                            defaultUnit = row.unit ?: existingProduct.defaultUnit,
+                            aliases = row.aliases,
+                            isArchived = row.isArchived,
+                            updatedAtMillis = System.currentTimeMillis()
+                        )
+                        productDao.updateProduct(ProductEntity.fromDomain(updated))
+                        existingProducts[key] = updated
+                    }
+                    existingProduct.id
+                } else {
                     val newProd = Product(
                         name = row.productName,
                         brandOrGrade = row.brandOrGrade,

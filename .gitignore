@@ -21,6 +21,7 @@ out/
 # Keystores & secrets
 *.jks
 *.keystore
+secrets/
 
 # OS
 .DS_Store

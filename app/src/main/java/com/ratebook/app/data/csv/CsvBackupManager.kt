@@ -94,26 +94,45 @@ object CsvBackupManager {
         existingProducts: List<Product>,
         existingPurchases: List<PurchaseRecord>
     ): CsvImportPreview {
-        val lines = csvContent.lines().filter { it.isNotBlank() }
-        if (lines.isEmpty()) {
+        val records = parseCsvRecords(csvContent)
+        if (records.isEmpty()) {
             return CsvImportPreview(emptyList(), 0, 0, 0)
         }
 
-        val headerCols = parseCsvLine(lines.first()).map { normalizeHeader(it) }
+        val headerCols = records.first().map { normalizeHeader(it) }
         val isProductsCsv = headerCols.contains("defaultunit") && headerCols.contains("aliases")
         if (isProductsCsv) {
-            return previewProductsCsv(lines, headerCols, existingProducts)
+            return previewProductsCsv(records, headerCols, existingProducts)
         }
+
         val headerMap = buildPurchaseHeaderMap(headerCols)
         val hasHeader = headerMap.isNotEmpty()
         val headerHasId = hasHeader && headerCols.firstOrNull() == "id"
+        val isRateBookBackup = hasHeader && headerHasId && headerMap.containsKey("createdAtMillis")
         val dataStartIndex = if (hasHeader) 1 else 0
 
         val existingProductLookup = existingProducts
             .filter { !it.isDemo }
             .associateBy { productKey(it.name, it.brandOrGrade, it.packSize) }
 
-        val existingDupKeys = existingPurchases
+        // For RateBook backups: include createdAtMillis so two legitimate same-day purchases
+        // with blank invoiceRef are never collapsed, while re-importing the same backup is idempotent.
+        val existingBackupKeys = existingPurchases
+            .filter { !it.isDemo }
+            .mapNotNull { rec ->
+                val prod = existingProducts.firstOrNull { it.id == rec.productId } ?: return@mapNotNull null
+                backupIdentityKey(
+                    productKey(prod.name, prod.brandOrGrade, prod.packSize),
+                    rec.purchaseDateEpochDay,
+                    rec.costPaise,
+                    rec.unit,
+                    rec.supplierName,
+                    rec.invoiceRef,
+                    rec.createdAtMillis
+                )
+            }.toMutableSet()
+
+        val existingExternalCounts = existingPurchases
             .filter { !it.isDemo }
             .mapNotNull { rec ->
                 val prod = existingProducts.firstOrNull { it.id == rec.productId } ?: return@mapNotNull null
@@ -125,14 +144,16 @@ object CsvBackupManager {
                     rec.supplierName,
                     rec.invoiceRef
                 )
-            }.toMutableSet()
+            }
+            .groupingBy { it }
+            .eachCount()
+            .toMutableMap()
 
         val previews = mutableListOf<CsvImportRowPreview>()
-        for (idx in dataStartIndex until lines.size) {
+        for (idx in dataStartIndex until records.size) {
             val lineNumber = idx + 1
-            val cols = parseCsvLine(lines[idx])
+            val cols = records[idx]
 
-            // Supports header-mapped merchant CSVs (in any column order) and headerless positional CSVs
             val offset = if (headerHasId || (!hasHeader && cols.size >= 10 && cols[0].trim().toLongOrNull() != null)) 1 else 0
             fun col(field: String, fallbackPos: Int): String {
                 val idxInRow = if (hasHeader) headerMap[field] else (offset + fallbackPos)
@@ -175,17 +196,32 @@ object CsvBackupManager {
             }
 
             val pKey = productKey(productName, brandOrGrade, packSize)
-            val dupKey = duplicateKey(pKey, parsedDate!!, parsedCost!!, parsedUnit!!, supplierName, invoiceRef)
-            if (existingDupKeys.contains(dupKey)) {
+            val isDuplicate = if (isRateBookBackup && createdAtMillis != null) {
+                val bKey = backupIdentityKey(
+                    pKey, parsedDate!!, parsedCost!!, parsedUnit!!,
+                    supplierName, invoiceRef, createdAtMillis
+                )
+                !existingBackupKeys.add(bKey)
+            } else {
+                val dKey = duplicateKey(pKey, parsedDate!!, parsedCost!!, parsedUnit!!, supplierName, invoiceRef)
+                val remainingExisting = existingExternalCounts[dKey] ?: 0
+                if (remainingExisting > 0) {
+                    existingExternalCounts[dKey] = remainingExisting - 1
+                    true
+                } else {
+                    false
+                }
+            }
+
+            if (isDuplicate) {
                 previews.add(
                     CsvImportRowPreview(
                         lineNumber, productName, brandOrGrade, packSize,
                         parsedDate, parsedCost, parsedUnit, supplierName, invoiceRef, notes,
-                        CsvRowStatus.DUPLICATE_SKIP, "Duplicate of existing purchase"
+                        CsvRowStatus.DUPLICATE_SKIP, "Already present in RateBook"
                     )
                 )
             } else {
-                existingDupKeys.add(dupKey)
                 val matchText = if (existingProductLookup.containsKey(pKey)) {
                     "Ready (existing product)"
                 } else {
@@ -214,20 +250,20 @@ object CsvBackupManager {
     }
 
     private fun previewProductsCsv(
-        lines: List<String>,
+        records: List<List<String>>,
         headerCols: List<String>,
         existingProducts: List<Product>
     ): CsvImportPreview {
         val offset = if (headerCols.firstOrNull() == "id") 1 else 0
-        val existingKeys = existingProducts
+        val existingByKey = existingProducts
             .filter { !it.isDemo }
-            .map { productKey(it.name, it.brandOrGrade, it.packSize) }
-            .toMutableSet()
+            .associateBy { productKey(it.name, it.brandOrGrade, it.packSize) }
+            .toMutableMap()
 
         val previews = mutableListOf<CsvImportRowPreview>()
-        for (idx in 1 until lines.size) {
+        for (idx in 1 until records.size) {
             val lineNumber = idx + 1
-            val cols = parseCsvLine(lines[idx])
+            val cols = records[idx]
             val name = cols.getOrNull(offset)?.trim().orEmpty()
             val brand = cols.getOrNull(offset + 1)?.trim().orEmpty()
             val pack = cols.getOrNull(offset + 2)?.trim().orEmpty()
@@ -260,7 +296,13 @@ object CsvBackupManager {
             }
 
             val pKey = productKey(name, brand, pack)
-            if (existingKeys.contains(pKey)) {
+            val existing = existingByKey[pKey]
+            val isIdenticalExisting = existing != null &&
+                existing.defaultUnit == unit &&
+                existing.aliases.trim() == aliases &&
+                existing.isArchived == isArchived
+
+            if (isIdenticalExisting) {
                 previews.add(
                     CsvImportRowPreview(
                         lineNumber = lineNumber,
@@ -274,14 +316,21 @@ object CsvBackupManager {
                         invoiceRef = "",
                         notes = "",
                         status = CsvRowStatus.DUPLICATE_SKIP,
-                        message = "Existing product",
+                        message = "Existing product (unchanged)",
                         aliases = aliases,
                         isArchived = isArchived,
                         isProductOnly = true
                     )
                 )
             } else {
-                existingKeys.add(pKey)
+                existingByKey[pKey] = Product(
+                    name = name,
+                    brandOrGrade = brand,
+                    packSize = pack,
+                    defaultUnit = unit,
+                    aliases = aliases,
+                    isArchived = isArchived
+                )
                 previews.add(
                     CsvImportRowPreview(
                         lineNumber = lineNumber,
@@ -295,7 +344,7 @@ object CsvBackupManager {
                         invoiceRef = "",
                         notes = "",
                         status = CsvRowStatus.VALID_NEW,
-                        message = "Ready (new product)",
+                        message = if (existing != null) "Ready (updates metadata)" else "Ready (new product)",
                         aliases = aliases,
                         isArchived = isArchived,
                         isProductOnly = true
@@ -376,8 +425,18 @@ object CsvBackupManager {
         invoiceRef: String
     ): String = "$productKey|$dateEpochDay|$costPaise|${unit.name}|${supplier.trim().lowercase()}|${invoiceRef.trim().lowercase()}"
 
+    private fun backupIdentityKey(
+        productKey: String,
+        dateEpochDay: Long,
+        costPaise: Long,
+        unit: PurchaseUnit,
+        supplier: String,
+        invoiceRef: String,
+        createdAtMillis: Long
+    ): String = "${duplicateKey(productKey, dateEpochDay, costPaise, unit, supplier, invoiceRef)}|$createdAtMillis"
+
     internal fun escapeCsv(value: String): String {
-        val needsQuotes = value.contains(",") || value.contains("\"") || value.contains("\n")
+        val needsQuotes = value.contains(",") || value.contains("\"") || value.contains("\n") || value.contains("\r")
         return if (needsQuotes) {
             "\"${value.replace("\"", "\"\"")}\""
         } else {
@@ -385,31 +444,57 @@ object CsvBackupManager {
         }
     }
 
-    internal fun parseCsvLine(line: String): List<String> {
-        val result = mutableListOf<String>()
-        val current = StringBuilder()
+    /**
+     * RFC-4180 quote-aware CSV parser supporting quoted multiline fields, CRLF/LF,
+     * escaped double quotes (""), and UTF-8 BOM stripping.
+     */
+    internal fun parseCsvRecords(rawCsv: String): List<List<String>> {
+        val text = rawCsv.removePrefix("\uFEFF")
+        if (text.isBlank()) return emptyList()
+
+        val records = mutableListOf<List<String>>()
+        var currentRow = mutableListOf<String>()
+        val currentField = StringBuilder()
         var inQuotes = false
         var i = 0
-        while (i < line.length) {
-            val ch = line[i]
+
+        while (i < text.length) {
+            val ch = text[i]
             when {
                 ch == '"' -> {
-                    if (inQuotes && i + 1 < line.length && line[i + 1] == '"') {
-                        current.append('"')
+                    if (inQuotes && i + 1 < text.length && text[i + 1] == '"') {
+                        currentField.append('"')
                         i++
                     } else {
                         inQuotes = !inQuotes
                     }
                 }
                 ch == ',' && !inQuotes -> {
-                    result.add(current.toString())
-                    current.clear()
+                    currentRow.add(currentField.toString())
+                    currentField.clear()
                 }
-                else -> current.append(ch)
+                (ch == '\r' || ch == '\n') && !inQuotes -> {
+                    if (ch == '\r' && i + 1 < text.length && text[i + 1] == '\n') {
+                        i++
+                    }
+                    currentRow.add(currentField.toString())
+                    currentField.clear()
+                    if (currentRow.any { it.isNotBlank() }) {
+                        records.add(currentRow)
+                    }
+                    currentRow = mutableListOf()
+                }
+                else -> currentField.append(ch)
             }
             i++
         }
-        result.add(current.toString())
-        return result
+
+        if (currentField.isNotEmpty() || currentRow.isNotEmpty()) {
+            currentRow.add(currentField.toString())
+            if (currentRow.any { it.isNotBlank() }) {
+                records.add(currentRow)
+            }
+        }
+        return records
     }
 }
