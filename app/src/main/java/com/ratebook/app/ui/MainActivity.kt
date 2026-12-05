@@ -57,8 +57,10 @@ class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            RateBookTheme {
-                RateBookRoot(activity = this)
+            val rootViewModel: RateBookViewModel = viewModel()
+            val themeStyle by rootViewModel.themeStyle.collectAsState()
+            RateBookTheme(themeStyle = themeStyle) {
+                RateBookRoot(activity = this, viewModel = rootViewModel)
             }
         }
     }
@@ -149,6 +151,18 @@ private fun RateBookRoot(
                 }
                 viewModel.notifyBackupSuccess("Purchase history CSV")
             }
+        }
+    }
+
+    val downloadTemplateLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/csv")
+    ) { uri ->
+        if (uri != null) {
+            val csv = viewModel.buildMerchantTemplateCsv()
+            context.contentResolver.openOutputStream(uri)?.use { out ->
+                out.write(csv.toByteArray(Charsets.UTF_8))
+            }
+            viewModel.notifyTemplateExported()
         }
     }
 
@@ -252,16 +266,33 @@ private fun RateBookRoot(
                 val lastBackupMillis by viewModel.lastBackupMillis.collectAsState()
                 val hasDemoData by viewModel.hasDemoData.collectAsState()
                 val csvPreview by viewModel.csvImportPreview.collectAsState()
+                val themeStyle by viewModel.themeStyle.collectAsState()
                 SettingsScreen(
                     lastBackupMillis = lastBackupMillis,
                     appLockEnabled = appLockEnabled,
+                    themeStyle = themeStyle,
                     hasDemoData = hasDemoData,
                     csvPreview = csvPreview,
                     onExportProductsCsv = { exportProductsLauncher.launch("ratebook-products.csv") },
                     onExportPurchasesCsv = { exportPurchasesLauncher.launch("ratebook-purchases.csv") },
-                    onImportPurchasesCsv = { importPurchasesLauncher.launch(arrayOf("text/*", "text/csv")) },
+                    onDownloadMerchantTemplateCsv = {
+                        downloadTemplateLauncher.launch("ratebook-merchant-import-template.csv")
+                    },
+                    onImportPurchasesCsv = {
+                        importPurchasesLauncher.launch(
+                            arrayOf(
+                                "text/*",
+                                "text/csv",
+                                "text/comma-separated-values",
+                                "application/csv",
+                                "application/vnd.ms-excel",
+                                "*/*"
+                            )
+                        )
+                    },
                     onConfirmCsvImport = viewModel::confirmCsvImport,
                     onDismissCsvPreview = viewModel::dismissCsvPreview,
+                    onSelectThemeStyle = viewModel::setThemeStyle,
                     onToggleAppLock = viewModel::setAppLockEnabled,
                     onLoadDemoData = viewModel::loadDemoData,
                     onClearDemoData = viewModel::clearDemoData
@@ -303,8 +334,17 @@ private fun RateBookRoot(
                     products = allProducts.map { it.product },
                     initialProductId = if (argId > 0L) argId else null,
                     onBack = { navController.popBackStack() },
-                    onCreateProductInline = { prod, onId ->
-                        viewModel.saveProduct(prod, onId)
+                    onCreateProductAndSavePurchase = { prod, dateEpochDay, costPaise, unit, supplier, invoice, notes ->
+                        viewModel.createProductAndAddPurchase(
+                            product = prod,
+                            purchaseDateEpochDay = dateEpochDay,
+                            costPaise = costPaise,
+                            unit = unit,
+                            supplierName = supplier,
+                            invoiceRef = invoice,
+                            notes = notes,
+                            onSaved = { navController.popBackStack() }
+                        )
                     },
                     onSavePurchase = { productId, dateEpochDay, costPaise, unit, supplier, invoice, notes ->
                         viewModel.addPurchase(

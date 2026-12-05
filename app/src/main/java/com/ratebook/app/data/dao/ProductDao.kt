@@ -31,6 +31,9 @@ interface ProductDao {
     @Query("UPDATE products SET isArchived = :archived, updatedAtMillis = :updatedAtMillis WHERE id = :productId")
     suspend fun setArchived(productId: Long, archived: Boolean, updatedAtMillis: Long)
 
-    @Query("DELETE FROM products WHERE isDemo = 1")
-    suspend fun deleteDemoProducts()
+    @Query("UPDATE products SET isDemo = 0, updatedAtMillis = :updatedAtMillis WHERE id = :productId AND isDemo = 1")
+    suspend fun markNotDemo(productId: Long, updatedAtMillis: Long)
+
+    @Query("DELETE FROM products WHERE isDemo = 1 AND id NOT IN (SELECT DISTINCT productId FROM purchase_records WHERE isDemo = 0)")
+    suspend fun deleteDemoProductsWithoutRealPurchases()
 }

@@ -3,6 +3,7 @@ package com.ratebook.app.ui
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.ratebook.app.data.csv.CsvBackupManager
 import com.ratebook.app.data.database.RateBookDatabase
 import com.ratebook.app.data.repository.RateBookRepository
 import com.ratebook.app.data.repository.SettingsPreferences
@@ -12,6 +13,7 @@ import com.ratebook.app.domain.models.ProductWithLatestPurchase
 import com.ratebook.app.domain.models.PurchaseRecord
 import com.ratebook.app.domain.models.PurchaseUnit
 import com.ratebook.app.domain.usecases.ProductSearchMatcher
+import com.ratebook.app.ui.theme.RateBookThemeStyle
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -58,6 +60,7 @@ class RateBookViewModel(application: Application) : AndroidViewModel(application
 
     val lastBackupMillis: StateFlow<Long> = prefs.lastBackupMillis
     val appLockEnabled: StateFlow<Boolean> = prefs.appLockEnabled
+    val themeStyle: StateFlow<RateBookThemeStyle> = prefs.themeStyle
 
     fun updateSearchQuery(query: String) {
         _searchQuery.value = query
@@ -114,6 +117,31 @@ class RateBookViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun createProductAndAddPurchase(
+        product: Product,
+        purchaseDateEpochDay: Long,
+        costPaise: Long,
+        unit: PurchaseUnit,
+        supplierName: String,
+        invoiceRef: String,
+        notes: String,
+        onSaved: () -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            repository.createProductAndAddPurchase(
+                product = product,
+                purchaseDateEpochDay = purchaseDateEpochDay,
+                costPaise = costPaise,
+                unit = unit,
+                supplierName = supplierName,
+                invoiceRef = invoiceRef,
+                notes = notes
+            )
+            _statusMessage.value = "Product & purchase recorded"
+            onSaved()
+        }
+    }
+
     fun invalidatePurchase(recordId: Long, reason: String) {
         viewModelScope.launch {
             repository.invalidatePurchase(recordId, reason)
@@ -137,6 +165,16 @@ class RateBookViewModel(application: Application) : AndroidViewModel(application
 
     fun setAppLockEnabled(enabled: Boolean) {
         prefs.setAppLockEnabled(enabled)
+    }
+
+    fun setThemeStyle(style: RateBookThemeStyle) {
+        prefs.setThemeStyle(style)
+    }
+
+    fun buildMerchantTemplateCsv(): String = CsvBackupManager.exportMerchantTemplateCsv()
+
+    fun notifyTemplateExported() {
+        _statusMessage.value = "Sample Excel/CSV template exported"
     }
 
     suspend fun buildProductsCsv(): String = repository.exportProductsCsv()

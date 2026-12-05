@@ -97,4 +97,40 @@ class CsvBackupManagerTest {
         assertEquals("Typo", purchPreview.rows[0].invalidationReason)
         assertEquals(123456789L, purchPreview.rows[0].createdAtMillis)
     }
+
+    @Test
+    fun `merchant custom headers and indian date formats are supported`() {
+        val merchantCsv = """
+            Item Name,Party Name,Bill Date,Rate,UOM,Bill No,Brand,Local Name
+            Chana Dal,Patel Pulses,18/10/2026,74.50,kgs,B-101,Sortex,"Bengal Gram, Chana"
+            Sugar,Deccan Sugar,05-10-2026,2020,bags,B-102,M-30,Cheeni
+        """.trimIndent()
+
+        val preview = CsvBackupManager.previewPurchasesCsv(
+            csvContent = merchantCsv,
+            existingProducts = emptyList(),
+            existingPurchases = emptyList()
+        )
+
+        assertEquals(2, preview.validCount)
+        assertEquals(0, preview.errorCount)
+        assertEquals("Chana Dal", preview.rows[0].productName)
+        assertEquals(7450L, preview.rows[0].costPaise)
+        assertEquals(PurchaseUnit.KILOGRAM, preview.rows[0].unit)
+        assertEquals("Bengal Gram, Chana", preview.rows[0].aliases)
+        assertEquals(LocalDate.of(2026, 10, 18).toEpochDay(), preview.rows[0].purchaseDateEpochDay)
+        assertEquals(PurchaseUnit.BAG, preview.rows[1].unit)
+    }
+
+    @Test
+    fun `merchant template csv parses cleanly with zero errors`() {
+        val template = CsvBackupManager.exportMerchantTemplateCsv()
+        val preview = CsvBackupManager.previewPurchasesCsv(
+            csvContent = template,
+            existingProducts = emptyList(),
+            existingPurchases = emptyList()
+        )
+        assertEquals(5, preview.validCount)
+        assertEquals(0, preview.errorCount)
+    }
 }

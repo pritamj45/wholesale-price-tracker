@@ -83,19 +83,51 @@ class RateBookRepository(
         supplierName: String,
         invoiceRef: String,
         notes: String
-    ): Long = purchaseDao.insertPurchase(
-        PurchaseRecordEntity.fromDomain(
-            PurchaseRecord(
-                productId = productId,
-                purchaseDateEpochDay = purchaseDateEpochDay,
-                costPaise = costPaise,
-                unit = unit,
-                supplierName = supplierName,
-                invoiceRef = invoiceRef,
-                notes = notes
+    ): Long = db.withTransaction {
+        productDao.markNotDemo(productId, System.currentTimeMillis())
+        purchaseDao.insertPurchase(
+            PurchaseRecordEntity.fromDomain(
+                PurchaseRecord(
+                    productId = productId,
+                    purchaseDateEpochDay = purchaseDateEpochDay,
+                    costPaise = costPaise,
+                    unit = unit,
+                    supplierName = supplierName,
+                    invoiceRef = invoiceRef,
+                    notes = notes
+                )
             )
         )
-    )
+    }
+
+    suspend fun createProductAndAddPurchase(
+        product: Product,
+        purchaseDateEpochDay: Long,
+        costPaise: Long,
+        unit: PurchaseUnit,
+        supplierName: String,
+        invoiceRef: String,
+        notes: String
+    ): Long = db.withTransaction {
+        val now = System.currentTimeMillis()
+        val productId = productDao.insertProduct(
+            ProductEntity.fromDomain(product.copy(createdAtMillis = now, updatedAtMillis = now))
+        )
+        purchaseDao.insertPurchase(
+            PurchaseRecordEntity.fromDomain(
+                PurchaseRecord(
+                    productId = productId,
+                    purchaseDateEpochDay = purchaseDateEpochDay,
+                    costPaise = costPaise,
+                    unit = unit,
+                    supplierName = supplierName,
+                    invoiceRef = invoiceRef,
+                    notes = notes
+                )
+            )
+        )
+        productId
+    }
 
     suspend fun invalidatePurchase(recordId: Long, reason: String) {
         val trimmed = reason.trim()
@@ -105,8 +137,8 @@ class RateBookRepository(
 
     suspend fun loadDemoDataset() {
         db.withTransaction {
-            productDao.deleteDemoProducts()
             purchaseDao.deleteDemoPurchases()
+            productDao.deleteDemoProductsWithoutRealPurchases()
             val seeds = DemoDataset.buildSeedItems()
             seeds.forEach { seed ->
                 val productId = productDao.insertProduct(ProductEntity.fromDomain(seed.product))
@@ -121,7 +153,7 @@ class RateBookRepository(
     suspend fun clearDemoDataset() {
         db.withTransaction {
             purchaseDao.deleteDemoPurchases()
-            productDao.deleteDemoProducts()
+            productDao.deleteDemoProductsWithoutRealPurchases()
         }
     }
 

@@ -1,5 +1,6 @@
 package com.ratebook.app.ui.purchases
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -11,23 +12,26 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CalendarToday
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material3.Button
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExposedDropdownMenuBox
-import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -41,12 +45,16 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.ratebook.app.domain.models.Product
+import com.ratebook.app.domain.models.ProductWithLatestPurchase
 import com.ratebook.app.domain.models.PurchaseUnit
 import com.ratebook.app.domain.usecases.PriceFormatter
+import com.ratebook.app.domain.usecases.ProductSearchMatcher
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
@@ -57,7 +65,15 @@ fun AddPurchaseScreen(
     products: List<Product>,
     initialProductId: Long?,
     onBack: () -> Unit,
-    onCreateProductInline: (Product, (Long) -> Unit) -> Unit,
+    onCreateProductAndSavePurchase: (
+        product: Product,
+        purchaseDateEpochDay: Long,
+        costPaise: Long,
+        unit: PurchaseUnit,
+        supplierName: String,
+        invoiceRef: String,
+        notes: String
+    ) -> Unit,
     onSavePurchase: (
         productId: Long,
         purchaseDateEpochDay: Long,
@@ -69,15 +85,14 @@ fun AddPurchaseScreen(
     ) -> Unit
 ) {
     val activeProducts = remember(products) { products.filter { !it.isArchived } }
-    var selectedProduct by remember(activeProducts, initialProductId) {
-        mutableStateOf(
-            activeProducts.firstOrNull { it.id == initialProductId } ?: activeProducts.firstOrNull()
-        )
+    val initialProduct = remember(activeProducts, initialProductId) {
+        activeProducts.firstOrNull { it.id == initialProductId }
     }
-    var productDropdownExpanded by remember { mutableStateOf(false) }
-    var creatingNewProduct by remember(activeProducts) { mutableStateOf(activeProducts.isEmpty()) }
 
-    var newProductName by remember { mutableStateOf("") }
+    var selectedProduct by remember(initialProduct) { mutableStateOf(initialProduct) }
+    var itemQuery by remember(initialProduct) { mutableStateOf(initialProduct?.name.orEmpty()) }
+    var forceNewProduct by remember { mutableStateOf(false) }
+
     var newProductBrand by remember { mutableStateOf("") }
     var newProductPack by remember { mutableStateOf("") }
     var newProductAliases by remember { mutableStateOf("") }
@@ -93,10 +108,23 @@ fun AddPurchaseScreen(
     var notes by remember { mutableStateOf("") }
     var errorText by remember { mutableStateOf<String?>(null) }
 
+    val matchingSuggestions = remember(activeProducts, itemQuery, selectedProduct, forceNewProduct) {
+        if (selectedProduct != null || forceNewProduct || itemQuery.isBlank()) {
+            emptyList()
+        } else {
+            val wrapped = activeProducts.map { ProductWithLatestPurchase(it, null) }
+            ProductSearchMatcher.filterAndRank(wrapped, itemQuery, includeArchived = false)
+                .map { it.product }
+                .take(5)
+        }
+    }
+
+    val isCreatingNew = selectedProduct == null && (forceNewProduct || (itemQuery.isNotBlank() && matchingSuggestions.isEmpty()))
+
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Add Purchase") },
+                title = { Text("Add / Update Purchase Price") },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
@@ -113,97 +141,192 @@ fun AddPurchaseScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
-                    selected = !creatingNewProduct,
-                    onClick = { if (activeProducts.isNotEmpty()) creatingNewProduct = false },
-                    label = { Text("Existing Product") },
-                    enabled = activeProducts.isNotEmpty()
-                )
-                FilterChip(
-                    selected = creatingNewProduct,
-                    onClick = { creatingNewProduct = true },
-                    label = { Text("New Product") }
-                )
-            }
-
-            if (!creatingNewProduct) {
-                ExposedDropdownMenuBox(
-                    expanded = productDropdownExpanded,
-                    onExpandedChange = { productDropdownExpanded = !productDropdownExpanded }
-                ) {
-                    OutlinedTextField(
-                        value = selectedProduct?.let { p ->
-                            buildString {
-                                append(p.name)
-                                if (p.brandOrGrade.isNotBlank()) append(" · ${p.brandOrGrade}")
-                            }
-                        } ?: "Select product",
-                        onValueChange = {},
-                        readOnly = true,
-                        label = { Text("Product") },
-                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = productDropdownExpanded) },
-                        modifier = Modifier
-                            .menuAnchor(MenuAnchorType.PrimaryNotEditable)
-                            .fillMaxWidth()
+            if (selectedProduct != null) {
+                val prod = selectedProduct!!
+                ElevatedCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.elevatedCardColors(
+                        containerColor = MaterialTheme.colorScheme.primaryContainer
                     )
-                    ExposedDropdownMenu(
-                        expanded = productDropdownExpanded,
-                        onDismissRequest = { productDropdownExpanded = false }
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        activeProducts.forEach { prod ->
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        buildString {
-                                            append(prod.name)
-                                            if (prod.brandOrGrade.isNotBlank()) append(" · ${prod.brandOrGrade}")
-                                            if (prod.packSize.isNotBlank()) append(" (${prod.packSize})")
-                                        }
-                                    )
-                                },
-                                onClick = {
-                                    selectedProduct = prod
-                                    selectedUnit = prod.defaultUnit
-                                    productDropdownExpanded = false
-                                }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                Icons.Default.CheckCircle,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer
                             )
+                            Spacer(modifier = Modifier.padding(horizontal = 4.dp))
+                            Column {
+                                Text(
+                                    text = buildString {
+                                        append(prod.name)
+                                        if (prod.brandOrGrade.isNotBlank()) append(" · ${prod.brandOrGrade}")
+                                    },
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                                if (prod.packSize.isNotBlank()) {
+                                    Text(
+                                        text = "Pack: ${prod.packSize}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                }
+                            }
+                        }
+                        TextButton(onClick = {
+                            selectedProduct = null
+                            itemQuery = ""
+                            forceNewProduct = false
+                        }) {
+                            Text("Change")
                         }
                     }
                 }
             } else {
                 OutlinedTextField(
-                    value = newProductName,
-                    onValueChange = { newProductName = it },
-                    label = { Text("Product Name *") },
-                    placeholder = { Text("e.g. Toor Dal") },
+                    value = itemQuery,
+                    onValueChange = {
+                        itemQuery = it
+                        forceNewProduct = false
+                    },
+                    label = { Text("Item Name (type to search or add new) *") },
+                    placeholder = { Text("e.g. Toor Dal or Arhar") },
+                    trailingIcon = {
+                        if (itemQuery.isNotEmpty()) {
+                            IconButton(onClick = {
+                                itemQuery = ""
+                                forceNewProduct = false
+                            }) {
+                                Icon(Icons.Default.Clear, contentDescription = "Clear")
+                            }
+                        }
+                    },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                OutlinedTextField(
-                    value = newProductBrand,
-                    onValueChange = { newProductBrand = it },
-                    label = { Text("Brand / Grade") },
-                    placeholder = { Text("e.g. Fatka Unpolished") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = newProductPack,
-                    onValueChange = { newProductPack = it },
-                    label = { Text("Pack Size") },
-                    placeholder = { Text("e.g. 30 kg bag") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = newProductAliases,
-                    onValueChange = { newProductAliases = it },
-                    label = { Text("Local Aliases (comma-separated)") },
-                    placeholder = { Text("e.g. Arhar Dal, Toor") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
+
+                if (matchingSuggestions.isNotEmpty()) {
+                    ElevatedCard(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Column {
+                            matchingSuggestions.forEachIndexed { idx, prod ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            selectedProduct = prod
+                                            selectedUnit = prod.defaultUnit
+                                            itemQuery = prod.name
+                                            forceNewProduct = false
+                                        }
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = buildString {
+                                                append(prod.name)
+                                                if (prod.brandOrGrade.isNotBlank()) append(" · ${prod.brandOrGrade}")
+                                            },
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        val detail = listOfNotNull(
+                                            prod.packSize.takeIf { it.isNotBlank() },
+                                            prod.aliases.takeIf { it.isNotBlank() }?.let { "Alias: $it" }
+                                        ).joinToString(" · ")
+                                        if (detail.isNotBlank()) {
+                                            Text(
+                                                text = detail,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = "Select",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                if (idx < matchingSuggestions.lastIndex) {
+                                    HorizontalDivider()
+                                }
+                            }
+                            HorizontalDivider()
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { forceNewProduct = true }
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    Icons.Default.Add,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                                Spacer(modifier = Modifier.padding(horizontal = 4.dp))
+                                Text(
+                                    text = "Create \"${itemQuery.trim()}\" as new item",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (isCreatingNew) {
+                    Text(
+                        text = "Adding new item \"${itemQuery.trim()}\"",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    OutlinedTextField(
+                        value = newProductBrand,
+                        onValueChange = { newProductBrand = it },
+                        label = { Text("Brand / Grade (optional)") },
+                        placeholder = { Text("e.g. Fatka Unpolished") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = newProductPack,
+                        onValueChange = { newProductPack = it },
+                        label = { Text("Pack Size (optional)") },
+                        placeholder = { Text("e.g. 30 kg bag") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = newProductAliases,
+                        onValueChange = { newProductAliases = it },
+                        label = { Text("Local Aliases (comma-separated, optional)") },
+                        placeholder = { Text("e.g. Arhar Dal, Toor") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
             }
 
             OutlinedButton(
@@ -279,41 +402,33 @@ fun AddPurchaseScreen(
                         errorText = "Enter a valid purchase cost greater than 0."
                         return@Button
                     }
-                    if (creatingNewProduct) {
-                        val trimmedName = newProductName.trim()
+                    val existing = selectedProduct
+                    if (existing != null) {
+                        errorText = null
+                        onSavePurchase(
+                            existing.id,
+                            purchaseDateEpochDay,
+                            costPaise,
+                            selectedUnit,
+                            supplierName.trim(),
+                            invoiceRef.trim(),
+                            notes.trim()
+                        )
+                    } else {
+                        val trimmedName = itemQuery.trim()
                         if (trimmedName.isEmpty()) {
-                            errorText = "Enter a product name."
+                            errorText = "Enter or select an item name."
                             return@Button
                         }
                         errorText = null
-                        onCreateProductInline(
+                        onCreateProductAndSavePurchase(
                             Product(
                                 name = trimmedName,
                                 brandOrGrade = newProductBrand.trim(),
                                 packSize = newProductPack.trim(),
                                 defaultUnit = selectedUnit,
                                 aliases = newProductAliases.trim()
-                            )
-                        ) { newId ->
-                            onSavePurchase(
-                                newId,
-                                purchaseDateEpochDay,
-                                costPaise,
-                                selectedUnit,
-                                supplierName.trim(),
-                                invoiceRef.trim(),
-                                notes.trim()
-                            )
-                        }
-                    } else {
-                        val prod = selectedProduct
-                        if (prod == null) {
-                            errorText = "Select or create a product."
-                            return@Button
-                        }
-                        errorText = null
-                        onSavePurchase(
-                            prod.id,
+                            ),
                             purchaseDateEpochDay,
                             costPaise,
                             selectedUnit,
@@ -325,7 +440,7 @@ fun AddPurchaseScreen(
                 },
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text("Save Purchase Record")
+                Text(if (selectedProduct != null) "Save New Purchase Price" else "Create Item & Save Price")
             }
         }
     }
