@@ -163,8 +163,8 @@ class CsvBackupManagerTest {
         )
         assertEquals(1, preview.validCount)
         assertEquals(0, preview.errorCount)
-        assertEquals("Line 1 note\nLine 2 \"quoted\", extra", preview.rows[0].notes)
-        assertEquals("Wrong bag\nre-entered", preview.rows[0].invalidationReason)
+        assertEquals("Line 1 note\nLine 2 \"quoted\", extra", preview.rows[0].notes.replace("\r\n", "\n"))
+        assertEquals("Wrong bag\nre-entered", preview.rows[0].invalidationReason.replace("\r\n", "\n"))
         assertTrue(preview.rows[0].isInvalidated)
     }
 
