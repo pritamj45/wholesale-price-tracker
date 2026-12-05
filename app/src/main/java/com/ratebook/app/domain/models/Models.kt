@@ -52,7 +52,13 @@ data class CsvImportRowPreview(
     val invoiceRef: String,
     val notes: String,
     val status: CsvRowStatus,
-    val message: String
+    val message: String,
+    val isInvalidated: Boolean = false,
+    val invalidationReason: String = "",
+    val createdAtMillis: Long? = null,
+    val aliases: String = "",
+    val isArchived: Boolean = false,
+    val isProductOnly: Boolean = false
 )
 
 enum class CsvRowStatus {

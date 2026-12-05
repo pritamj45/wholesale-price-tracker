@@ -162,7 +162,9 @@ class RateBookRepository(
                         name = row.productName,
                         brandOrGrade = row.brandOrGrade,
                         packSize = row.packSize,
-                        defaultUnit = row.unit ?: PurchaseUnit.KILOGRAM
+                        defaultUnit = row.unit ?: PurchaseUnit.KILOGRAM,
+                        aliases = row.aliases,
+                        isArchived = row.isArchived
                     )
                     val insertedId = productDao.insertProduct(ProductEntity.fromDomain(newProd))
                     existingProducts[key] = newProd.copy(id = insertedId)
@@ -170,20 +172,30 @@ class RateBookRepository(
                     insertedId
                 }
 
-                purchaseDao.insertPurchase(
-                    PurchaseRecordEntity.fromDomain(
-                        PurchaseRecord(
-                            productId = productId,
-                            purchaseDateEpochDay = row.purchaseDateEpochDay!!,
-                            costPaise = row.costPaise!!,
-                            unit = row.unit!!,
-                            supplierName = row.supplierName,
-                            invoiceRef = row.invoiceRef,
-                            notes = row.notes
+                if (!row.isProductOnly) {
+                    purchaseDao.insertPurchase(
+                        PurchaseRecordEntity.fromDomain(
+                            PurchaseRecord(
+                                productId = productId,
+                                purchaseDateEpochDay = row.purchaseDateEpochDay!!,
+                                costPaise = row.costPaise!!,
+                                unit = row.unit!!,
+                                supplierName = row.supplierName,
+                                invoiceRef = row.invoiceRef,
+                                notes = row.notes,
+                                isInvalidated = row.isInvalidated,
+                                invalidationReason = row.invalidationReason,
+                                invalidatedAtMillis = if (row.isInvalidated) {
+                                    row.createdAtMillis ?: System.currentTimeMillis()
+                                } else {
+                                    null
+                                },
+                                createdAtMillis = row.createdAtMillis ?: System.currentTimeMillis()
+                            )
                         )
                     )
-                )
-                createdPurchases++
+                    createdPurchases++
+                }
             }
         }
 

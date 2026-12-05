@@ -53,4 +53,48 @@ class CsvBackupManagerTest {
         assertEquals(CsvRowStatus.VALID_NEW, preview.rows[1].status)
         assertEquals(CsvRowStatus.ERROR, preview.rows[2].status)
     }
+
+    @Test
+    fun `products and invalidated purchases preserve full fidelity on round trip`() {
+        val product = Product(
+            id = 5L,
+            name = "Toor Dal",
+            brandOrGrade = "Fatka",
+            packSize = "30 kg bag",
+            defaultUnit = PurchaseUnit.KILOGRAM,
+            aliases = "Arhar, Tuvar",
+            isArchived = true
+        )
+        val productsCsv = CsvBackupManager.exportProductsCsv(listOf(product))
+        val prodPreview = CsvBackupManager.previewPurchasesCsv(
+            csvContent = productsCsv,
+            existingProducts = emptyList(),
+            existingPurchases = emptyList()
+        )
+        assertEquals(1, prodPreview.validCount)
+        assertTrue(prodPreview.rows[0].isProductOnly)
+        assertEquals("Arhar, Tuvar", prodPreview.rows[0].aliases)
+        assertTrue(prodPreview.rows[0].isArchived)
+
+        val invalidated = PurchaseRecord(
+            id = 20L,
+            productId = 5L,
+            purchaseDateEpochDay = LocalDate.of(2026, 10, 18).toEpochDay(),
+            costPaise = 99900L,
+            unit = PurchaseUnit.KILOGRAM,
+            isInvalidated = true,
+            invalidationReason = "Typo",
+            createdAtMillis = 123456789L
+        )
+        val purchasesCsv = CsvBackupManager.exportPurchasesCsv(listOf(product), listOf(invalidated))
+        val purchPreview = CsvBackupManager.previewPurchasesCsv(
+            csvContent = purchasesCsv,
+            existingProducts = emptyList(),
+            existingPurchases = emptyList()
+        )
+        assertEquals(1, purchPreview.validCount)
+        assertTrue(purchPreview.rows[0].isInvalidated)
+        assertEquals("Typo", purchPreview.rows[0].invalidationReason)
+        assertEquals(123456789L, purchPreview.rows[0].createdAtMillis)
+    }
 }

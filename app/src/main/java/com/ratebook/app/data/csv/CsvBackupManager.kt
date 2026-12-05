@@ -78,6 +78,10 @@ object CsvBackupManager {
         }
 
         val headerCols = parseCsvLine(lines.first()).map { it.trim().lowercase() }
+        val isProductsCsv = headerCols.contains("defaultunit") && headerCols.contains("aliases")
+        if (isProductsCsv) {
+            return previewProductsCsv(lines, headerCols, existingProducts)
+        }
         val hasHeader = headerCols.contains("productname") || headerCols.contains("name")
         val headerHasId = hasHeader && headerCols.firstOrNull() == "id"
         val dataStartIndex = if (hasHeader) 1 else 0
@@ -117,6 +121,9 @@ object CsvBackupManager {
             val supplierName = cols.getOrNull(offset + 6)?.trim().orEmpty()
             val invoiceRef = cols.getOrNull(offset + 7)?.trim().orEmpty()
             val notes = cols.getOrNull(offset + 8)?.trim().orEmpty()
+            val isInvalidated = cols.getOrNull(offset + 9)?.trim()?.equals("true", ignoreCase = true) == true
+            val invalidationReason = cols.getOrNull(offset + 10)?.trim().orEmpty()
+            val createdAtMillis = cols.getOrNull(offset + 11)?.trim()?.toLongOrNull()
 
             val parsedDate = runCatching { LocalDate.parse(dateRaw).toEpochDay() }.getOrNull()
             val parsedCost = PriceFormatter.rupeesToPaise(costRaw)
@@ -160,7 +167,109 @@ object CsvBackupManager {
                     CsvImportRowPreview(
                         lineNumber, productName, brandOrGrade, packSize,
                         parsedDate, parsedCost, parsedUnit, supplierName, invoiceRef, notes,
-                        CsvRowStatus.VALID_NEW, matchText
+                        CsvRowStatus.VALID_NEW, matchText,
+                        isInvalidated = isInvalidated,
+                        invalidationReason = invalidationReason,
+                        createdAtMillis = createdAtMillis
+                    )
+                )
+            }
+        }
+
+        return CsvImportPreview(
+            rows = previews,
+            validCount = previews.count { it.status == CsvRowStatus.VALID_NEW },
+            duplicateCount = previews.count { it.status == CsvRowStatus.DUPLICATE_SKIP },
+            errorCount = previews.count { it.status == CsvRowStatus.ERROR }
+        )
+    }
+
+    private fun previewProductsCsv(
+        lines: List<String>,
+        headerCols: List<String>,
+        existingProducts: List<Product>
+    ): CsvImportPreview {
+        val offset = if (headerCols.firstOrNull() == "id") 1 else 0
+        val existingKeys = existingProducts
+            .filter { !it.isDemo }
+            .map { productKey(it.name, it.brandOrGrade, it.packSize) }
+            .toMutableSet()
+
+        val previews = mutableListOf<CsvImportRowPreview>()
+        for (idx in 1 until lines.size) {
+            val lineNumber = idx + 1
+            val cols = parseCsvLine(lines[idx])
+            val name = cols.getOrNull(offset)?.trim().orEmpty()
+            val brand = cols.getOrNull(offset + 1)?.trim().orEmpty()
+            val pack = cols.getOrNull(offset + 2)?.trim().orEmpty()
+            val unitRaw = cols.getOrNull(offset + 3)?.trim().orEmpty()
+            val aliases = cols.getOrNull(offset + 4)?.trim().orEmpty()
+            val isArchived = cols.getOrNull(offset + 5)?.trim()?.equals("true", ignoreCase = true) == true
+            val unit = PurchaseUnit.fromString(unitRaw)
+
+            if (name.isEmpty() || unit == null) {
+                previews.add(
+                    CsvImportRowPreview(
+                        lineNumber = lineNumber,
+                        productName = name,
+                        brandOrGrade = brand,
+                        packSize = pack,
+                        purchaseDateEpochDay = null,
+                        costPaise = null,
+                        unit = unit,
+                        supplierName = "",
+                        invoiceRef = "",
+                        notes = "",
+                        status = CsvRowStatus.ERROR,
+                        message = if (name.isEmpty()) "Missing product name" else "Invalid default unit",
+                        aliases = aliases,
+                        isArchived = isArchived,
+                        isProductOnly = true
+                    )
+                )
+                continue
+            }
+
+            val pKey = productKey(name, brand, pack)
+            if (existingKeys.contains(pKey)) {
+                previews.add(
+                    CsvImportRowPreview(
+                        lineNumber = lineNumber,
+                        productName = name,
+                        brandOrGrade = brand,
+                        packSize = pack,
+                        purchaseDateEpochDay = null,
+                        costPaise = null,
+                        unit = unit,
+                        supplierName = "",
+                        invoiceRef = "",
+                        notes = "",
+                        status = CsvRowStatus.DUPLICATE_SKIP,
+                        message = "Existing product",
+                        aliases = aliases,
+                        isArchived = isArchived,
+                        isProductOnly = true
+                    )
+                )
+            } else {
+                existingKeys.add(pKey)
+                previews.add(
+                    CsvImportRowPreview(
+                        lineNumber = lineNumber,
+                        productName = name,
+                        brandOrGrade = brand,
+                        packSize = pack,
+                        purchaseDateEpochDay = null,
+                        costPaise = null,
+                        unit = unit,
+                        supplierName = "",
+                        invoiceRef = "",
+                        notes = "",
+                        status = CsvRowStatus.VALID_NEW,
+                        message = "Ready (new product)",
+                        aliases = aliases,
+                        isArchived = isArchived,
+                        isProductOnly = true
                     )
                 )
             }

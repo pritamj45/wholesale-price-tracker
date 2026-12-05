@@ -139,19 +139,12 @@ class RateBookViewModel(application: Application) : AndroidViewModel(application
         prefs.setAppLockEnabled(enabled)
     }
 
-    suspend fun buildProductsCsv(): String {
-        val csv = repository.exportProductsCsv()
-        prefs.recordBackupNow()
-        return csv
-    }
+    suspend fun buildProductsCsv(): String = repository.exportProductsCsv()
 
-    suspend fun buildPurchasesCsv(): String {
-        val csv = repository.exportPurchasesCsv()
-        prefs.recordBackupNow()
-        return csv
-    }
+    suspend fun buildPurchasesCsv(): String = repository.exportPurchasesCsv()
 
     fun notifyBackupSuccess(label: String) {
+        prefs.recordBackupNow()
         _statusMessage.value = "$label exported"
     }
 
