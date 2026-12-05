@@ -1,0 +1,1 @@
+# RateBook ProGuard rules

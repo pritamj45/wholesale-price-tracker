@@ -1,0 +1,177 @@
+package com.ratebook.app.ui
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.ratebook.app.data.database.RateBookDatabase
+import com.ratebook.app.data.repository.RateBookRepository
+import com.ratebook.app.data.repository.SettingsPreferences
+import com.ratebook.app.domain.models.CsvImportPreview
+import com.ratebook.app.domain.models.Product
+import com.ratebook.app.domain.models.ProductWithLatestPurchase
+import com.ratebook.app.domain.models.PurchaseRecord
+import com.ratebook.app.domain.models.PurchaseUnit
+import com.ratebook.app.domain.usecases.ProductSearchMatcher
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+class RateBookViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val db = RateBookDatabase.getInstance(application)
+    private val repository = RateBookRepository(db)
+    private val prefs = SettingsPreferences(application)
+
+    private val _searchQuery = MutableStateFlow("")
+    val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
+
+    private val _showArchivedInProducts = MutableStateFlow(false)
+    val showArchivedInProducts: StateFlow<Boolean> = _showArchivedInProducts.asStateFlow()
+
+    private val _statusMessage = MutableStateFlow<String?>(null)
+    val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
+
+    private val _csvImportPreview = MutableStateFlow<CsvImportPreview?>(null)
+    val csvImportPreview: StateFlow<CsvImportPreview?> = _csvImportPreview.asStateFlow()
+
+    val allProductsWithLatest: StateFlow<List<ProductWithLatestPurchase>> =
+        repository.observeProductsWithLatestPurchase()
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val searchResults: StateFlow<List<ProductWithLatestPurchase>> =
+        combine(allProductsWithLatest, _searchQuery) { items, query ->
+            ProductSearchMatcher.filterAndRank(items, query, includeArchived = false)
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val managedProducts: StateFlow<List<ProductWithLatestPurchase>> =
+        combine(allProductsWithLatest, _showArchivedInProducts) { items, includeArchived ->
+            if (includeArchived) items else items.filter { !it.product.isArchived }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val hasDemoData: StateFlow<Boolean> = repository.observeHasDemoData()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+
+    val lastBackupMillis: StateFlow<Long> = prefs.lastBackupMillis
+    val appLockEnabled: StateFlow<Boolean> = prefs.appLockEnabled
+
+    fun updateSearchQuery(query: String) {
+        _searchQuery.value = query
+    }
+
+    fun toggleShowArchivedProducts(show: Boolean) {
+        _showArchivedInProducts.value = show
+    }
+
+    fun clearStatusMessage() {
+        _statusMessage.value = null
+    }
+
+    fun observeProductHistory(productId: Long): Flow<List<PurchaseRecord>> =
+        repository.observePurchasesForProduct(productId)
+
+    fun saveProduct(product: Product, onSaved: (Long) -> Unit = {}) {
+        viewModelScope.launch {
+            val id = repository.saveProduct(product)
+            _statusMessage.value = if (product.id == 0L) "Product added" else "Product updated"
+            onSaved(id)
+        }
+    }
+
+    fun setProductArchived(productId: Long, archived: Boolean) {
+        viewModelScope.launch {
+            repository.setProductArchived(productId, archived)
+            _statusMessage.value = if (archived) "Product archived" else "Product restored"
+        }
+    }
+
+    fun addPurchase(
+        productId: Long,
+        purchaseDateEpochDay: Long,
+        costPaise: Long,
+        unit: PurchaseUnit,
+        supplierName: String,
+        invoiceRef: String,
+        notes: String,
+        onSaved: () -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            repository.addPurchase(
+                productId = productId,
+                purchaseDateEpochDay = purchaseDateEpochDay,
+                costPaise = costPaise,
+                unit = unit,
+                supplierName = supplierName,
+                invoiceRef = invoiceRef,
+                notes = notes
+            )
+            _statusMessage.value = "Purchase recorded"
+            onSaved()
+        }
+    }
+
+    fun invalidatePurchase(recordId: Long, reason: String) {
+        viewModelScope.launch {
+            repository.invalidatePurchase(recordId, reason)
+            _statusMessage.value = "Marked incorrect (history preserved)"
+        }
+    }
+
+    fun loadDemoData() {
+        viewModelScope.launch {
+            repository.loadDemoDataset()
+            _statusMessage.value = "Loaded 20 illustrative demo products"
+        }
+    }
+
+    fun clearDemoData() {
+        viewModelScope.launch {
+            repository.clearDemoDataset()
+            _statusMessage.value = "Demo data removed"
+        }
+    }
+
+    fun setAppLockEnabled(enabled: Boolean) {
+        prefs.setAppLockEnabled(enabled)
+    }
+
+    suspend fun buildProductsCsv(): String {
+        val csv = repository.exportProductsCsv()
+        prefs.recordBackupNow()
+        return csv
+    }
+
+    suspend fun buildPurchasesCsv(): String {
+        val csv = repository.exportPurchasesCsv()
+        prefs.recordBackupNow()
+        return csv
+    }
+
+    fun notifyBackupSuccess(label: String) {
+        _statusMessage.value = "$label exported"
+    }
+
+    fun previewCsvImport(csvContent: String) {
+        viewModelScope.launch {
+            _csvImportPreview.value = repository.previewPurchasesCsvImport(csvContent)
+        }
+    }
+
+    fun dismissCsvPreview() {
+        _csvImportPreview.value = null
+    }
+
+    fun confirmCsvImport() {
+        val preview = _csvImportPreview.value ?: return
+        viewModelScope.launch {
+            val result = repository.commitPurchasesCsvImport(preview)
+            _csvImportPreview.value = null
+            _statusMessage.value =
+                "Imported ${result.importedPurchases} purchases (${result.skippedDuplicates} duplicates skipped)"
+        }
+    }
+}

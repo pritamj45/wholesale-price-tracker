@@ -21,33 +21,18 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Check if Android project exists
-        id: check_gradle
-        run: |
-          if [ -f "./gradlew" ]; then
-            echo "exists=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "exists=false" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Setup Gradle
-        if: steps.check_gradle.outputs.exists == 'true'
         uses: gradle/actions/setup-gradle@v4
-
-      - name: Make gradlew executable
-        if: steps.check_gradle.outputs.exists == 'true'
-        run: chmod +x ./gradlew
+        with:
+          gradle-version: '8.9'
 
       - name: Run unit tests
-        if: steps.check_gradle.outputs.exists == 'true'
-        run: ./gradlew testDebugUnitTest
+        run: gradle testDebugUnitTest
 
       - name: Build debug APK
-        if: steps.check_gradle.outputs.exists == 'true'
-        run: ./gradlew assembleDebug
+        run: gradle assembleDebug
 
       - name: Upload Debug APK artifact
-        if: steps.check_gradle.outputs.exists == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: ratebook-debug-apk

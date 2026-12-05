@@ -1,0 +1,358 @@
+package com.ratebook.app.ui
+
+import android.os.Bundle
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Inventory2
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavType
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
+import com.ratebook.app.ui.products.ProductsScreen
+import com.ratebook.app.ui.purchases.AddPurchaseScreen
+import com.ratebook.app.ui.purchases.PurchaseHistoryScreen
+import com.ratebook.app.ui.search.SearchScreen
+import com.ratebook.app.ui.settings.SettingsScreen
+import com.ratebook.app.ui.theme.RateBookTheme
+import kotlinx.coroutines.launch
+
+class MainActivity : FragmentActivity() {
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent {
+            RateBookTheme {
+                RateBookRoot(activity = this)
+            }
+        }
+    }
+}
+
+private object Routes {
+    const val SEARCH = "search"
+    const val PRODUCTS = "products"
+    const val SETTINGS = "settings"
+    const val HISTORY = "history/{productId}"
+    const val ADD_PURCHASE = "add_purchase?productId={productId}"
+}
+
+@Composable
+private fun RateBookRoot(
+    activity: FragmentActivity,
+    viewModel: RateBookViewModel = viewModel()
+) {
+    val appLockEnabled by viewModel.appLockEnabled.collectAsState()
+    var isUnlocked by remember { mutableStateOf(!appLockEnabled) }
+
+    LaunchedEffect(appLockEnabled) {
+        if (!appLockEnabled) {
+            isUnlocked = true
+        }
+    }
+
+    if (appLockEnabled && !isUnlocked) {
+        LaunchedEffect(Unit) {
+            promptDeviceUnlock(activity) { success ->
+                if (success) isUnlocked = true
+            }
+        }
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text("RateBook is locked")
+                Button(onClick = {
+                    promptDeviceUnlock(activity) { success ->
+                        if (success) isUnlocked = true
+                    }
+                }) {
+                    Text("Unlock")
+                }
+            }
+        }
+        return
+    }
+
+    val navController = rememberNavController()
+    val snackbarHostState = remember { SnackbarHostState() }
+    val statusMessage by viewModel.statusMessage.collectAsState()
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    LaunchedEffect(statusMessage) {
+        val msg = statusMessage
+        if (msg != null) {
+            snackbarHostState.showSnackbar(msg)
+            viewModel.clearStatusMessage()
+        }
+    }
+
+    val exportProductsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/csv")
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val csv = viewModel.buildProductsCsv()
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(csv.toByteArray(Charsets.UTF_8))
+                }
+                viewModel.notifyBackupSuccess("Products CSV")
+            }
+        }
+    }
+
+    val exportPurchasesLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/csv")
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val csv = viewModel.buildPurchasesCsv()
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(csv.toByteArray(Charsets.UTF_8))
+                }
+                viewModel.notifyBackupSuccess("Purchase history CSV")
+            }
+        }
+    }
+
+    val importPurchasesLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            val content = context.contentResolver.openInputStream(uri)?.use { input ->
+                input.bufferedReader(Charsets.UTF_8).readText()
+            }.orEmpty()
+            viewModel.previewCsvImport(content)
+        }
+    }
+
+    val backStackEntry by navController.currentBackStackEntryAsState()
+    val currentRoute = backStackEntry?.destination?.route
+    val showBottomBar = currentRoute in listOf(Routes.SEARCH, Routes.PRODUCTS, Routes.SETTINGS)
+
+    Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        bottomBar = {
+            if (showBottomBar) {
+                NavigationBar {
+                    NavigationBarItem(
+                        selected = currentRoute == Routes.SEARCH,
+                        onClick = {
+                            navController.navigate(Routes.SEARCH) {
+                                popUpTo(Routes.SEARCH) { inclusive = true }
+                            }
+                        },
+                        icon = { Icon(Icons.Default.Search, contentDescription = null) },
+                        label = { Text("Search") }
+                    )
+                    NavigationBarItem(
+                        selected = currentRoute == Routes.PRODUCTS,
+                        onClick = {
+                            navController.navigate(Routes.PRODUCTS) {
+                                popUpTo(Routes.SEARCH)
+                            }
+                        },
+                        icon = { Icon(Icons.Default.Inventory2, contentDescription = null) },
+                        label = { Text("Products") }
+                    )
+                    NavigationBarItem(
+                        selected = currentRoute == Routes.SETTINGS,
+                        onClick = {
+                            navController.navigate(Routes.SETTINGS) {
+                                popUpTo(Routes.SEARCH)
+                            }
+                        },
+                        icon = { Icon(Icons.Default.Settings, contentDescription = null) },
+                        label = { Text("Settings") }
+                    )
+                }
+            }
+        }
+    ) { innerPadding ->
+        NavHost(
+            navController = navController,
+            startDestination = Routes.SEARCH,
+            modifier = Modifier.padding(innerPadding)
+        ) {
+            composable(Routes.SEARCH) {
+                val query by viewModel.searchQuery.collectAsState()
+                val results by viewModel.searchResults.collectAsState()
+                SearchScreen(
+                    query = query,
+                    results = results,
+                    onQueryChange = viewModel::updateSearchQuery,
+                    onProductClick = { productId ->
+                        navController.navigate("history/$productId")
+                    },
+                    onAddPurchaseClick = { productId ->
+                        val suffix = productId?.let { "?productId=$it" } ?: ""
+                        navController.navigate("add_purchase$suffix")
+                    },
+                    onOpenSettingsClick = {
+                        navController.navigate(Routes.SETTINGS) {
+                            popUpTo(Routes.SEARCH)
+                        }
+                    }
+                )
+            }
+
+            composable(Routes.PRODUCTS) {
+                val products by viewModel.managedProducts.collectAsState()
+                val showArchived by viewModel.showArchivedInProducts.collectAsState()
+                ProductsScreen(
+                    products = products,
+                    showArchived = showArchived,
+                    onToggleShowArchived = viewModel::toggleShowArchivedProducts,
+                    onSaveProduct = { prod -> viewModel.saveProduct(prod) },
+                    onSetArchived = viewModel::setProductArchived,
+                    onProductClick = { productId ->
+                        navController.navigate("history/$productId")
+                    }
+                )
+            }
+
+            composable(Routes.SETTINGS) {
+                val lastBackupMillis by viewModel.lastBackupMillis.collectAsState()
+                val hasDemoData by viewModel.hasDemoData.collectAsState()
+                val csvPreview by viewModel.csvImportPreview.collectAsState()
+                SettingsScreen(
+                    lastBackupMillis = lastBackupMillis,
+                    appLockEnabled = appLockEnabled,
+                    hasDemoData = hasDemoData,
+                    csvPreview = csvPreview,
+                    onExportProductsCsv = { exportProductsLauncher.launch("ratebook-products.csv") },
+                    onExportPurchasesCsv = { exportPurchasesLauncher.launch("ratebook-purchases.csv") },
+                    onImportPurchasesCsv = { importPurchasesLauncher.launch(arrayOf("text/*", "text/csv")) },
+                    onConfirmCsvImport = viewModel::confirmCsvImport,
+                    onDismissCsvPreview = viewModel::dismissCsvPreview,
+                    onToggleAppLock = viewModel::setAppLockEnabled,
+                    onLoadDemoData = viewModel::loadDemoData,
+                    onClearDemoData = viewModel::clearDemoData
+                )
+            }
+
+            composable(
+                route = Routes.HISTORY,
+                arguments = listOf(navArgument("productId") { type = NavType.LongType })
+            ) { entry ->
+                val productId = entry.arguments?.getLong("productId") ?: 0L
+                val allProducts by viewModel.allProductsWithLatest.collectAsState()
+                val product = allProducts.firstOrNull { it.product.id == productId }?.product
+                val history by viewModel.observeProductHistory(productId)
+                    .collectAsState(initial = emptyList())
+                PurchaseHistoryScreen(
+                    product = product,
+                    history = history,
+                    onBack = { navController.popBackStack() },
+                    onAddPurchase = { id ->
+                        navController.navigate("add_purchase?productId=$id")
+                    },
+                    onInvalidatePurchase = viewModel::invalidatePurchase
+                )
+            }
+
+            composable(
+                route = Routes.ADD_PURCHASE,
+                arguments = listOf(
+                    navArgument("productId") {
+                        type = NavType.LongType
+                        defaultValue = -1L
+                    }
+                )
+            ) { entry ->
+                val argId = entry.arguments?.getLong("productId") ?: -1L
+                val allProducts by viewModel.allProductsWithLatest.collectAsState()
+                AddPurchaseScreen(
+                    products = allProducts.map { it.product },
+                    initialProductId = if (argId > 0L) argId else null,
+                    onBack = { navController.popBackStack() },
+                    onCreateProductInline = { prod, onId ->
+                        viewModel.saveProduct(prod, onId)
+                    },
+                    onSavePurchase = { productId, dateEpochDay, costPaise, unit, supplier, invoice, notes ->
+                        viewModel.addPurchase(
+                            productId = productId,
+                            purchaseDateEpochDay = dateEpochDay,
+                            costPaise = costPaise,
+                            unit = unit,
+                            supplierName = supplier,
+                            invoiceRef = invoice,
+                            notes = notes,
+                            onSaved = { navController.popBackStack() }
+                        )
+                    }
+                )
+            }
+        }
+    }
+}
+
+private fun promptDeviceUnlock(
+    activity: FragmentActivity,
+    onResult: (Boolean) -> Unit
+) {
+    val manager = BiometricManager.from(activity)
+    val authenticators = BiometricManager.Authenticators.BIOMETRIC_STRONG or
+        BiometricManager.Authenticators.DEVICE_CREDENTIAL
+    if (manager.canAuthenticate(authenticators) != BiometricManager.BIOMETRIC_SUCCESS) {
+        onResult(true)
+        return
+    }
+    val executor = ContextCompat.getMainExecutor(activity)
+    val prompt = BiometricPrompt(
+        activity,
+        executor,
+        object : BiometricPrompt.AuthenticationCallback() {
+            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                onResult(true)
+            }
+
+            override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                onResult(false)
+            }
+        }
+    )
+    val info = BiometricPrompt.PromptInfo.Builder()
+        .setTitle("Unlock RateBook")
+        .setSubtitle("Verify your identity to view purchase costs")
+        .setAllowedAuthenticators(authenticators)
+        .build()
+    prompt.authenticate(info)
+}
