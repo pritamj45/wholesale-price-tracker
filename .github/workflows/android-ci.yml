@@ -111,6 +111,6 @@ jobs:
         with:
           api-level: 33
           target: google_apis
-          arch: arm64
+          arch: arm64-v8a
           profile: pixel_6
           script: gradle connectedBusinessDebugAndroidTest
