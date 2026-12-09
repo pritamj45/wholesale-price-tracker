@@ -62,7 +62,7 @@ class BusinessSyncAndRecoveryRobolectricTest {
         val baseUrl = server.url("/").toString().trimEnd('/')
 
         try {
-            val p1 = JSONObject("""{"id":"p-1","name":"Toor Dal","default_unit":"KILOGRAM","aliases":["Arhar"],"record_version":1,"updated_by":"u1","source_platform":"LAPTOP"}""")
+            val p1 = JSONObject("""{"id":"p-1","name":"तूर डाळ (Café)","default_unit":"KILOGRAM","aliases":["Arhar\n\"Q\"\\S"],"record_version":1,"updated_by":"u1","source_platform":"LAPTOP"}""")
             val p2 = JSONObject("""{"id":"p-2","name":"Moong Dal","default_unit":"KILOGRAM","aliases":[],"record_version":1,"updated_by":"u1","source_platform":"LAPTOP"}""")
             val pur1 = JSONObject("""{"id":"pur-1","product_id":"p-1","purchase_date_epoch_day":20400,"cost_paise":11250,"unit":"KILOGRAM","created_by":"u1","source_platform":"LAPTOP"}""")
             val validChecksum = computeExpectedChecksum(listOf(p1, p2), listOf(pur1), emptyList())
@@ -156,8 +156,33 @@ class BusinessSyncAndRecoveryRobolectricTest {
                 server.enqueue(MockResponse().setResponseCode(200).setBody("""{"id":"p-1","is_archived":true}"""))
                 assertTrue(engine2.updateProductOnline(baseUrl, dummyPinHex, null, "tok-1", "p-1", 1, isArchived = true).getBoolean("is_archived"))
 
+                // Verify exact byte-for-byte UTF-8 SHA-256 parity with Python ensure_ascii=False
+                val unicodeObj = JSONObject().put("name", "तूर डाळ").put("note", "Café\n\"Q\"\\S")
+                val expectedPythonHash = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest("""{"name":"तूर डाळ","note":"Café\n\"Q\"\\S"}""".toByteArray(Charsets.UTF_8))
+                    .joinToString("") { "%02x".format(it) }
+                assertEquals(expectedPythonHash, BusinessSyncEngine.computeCanonicalJsonSha256(unicodeObj))
+
+                // Purchase retry reuses the exact same idempotency_key
+                val idemKey = "99999999-9999-4999-8999-999999999999"
+                server.enqueue(MockResponse().setResponseCode(500).setBody("Drop"))
                 server.enqueue(MockResponse().setResponseCode(201).setBody("""{"id":"pur-2","cost_paise":9500}"""))
-                assertEquals("pur-2", engine2.createPurchaseOnline(baseUrl, dummyPinHex, null, "tok-1", "p-1", 20401L, 9500L, PurchaseUnit.KILOGRAM, "Agri", "INV-2", "").getString("id"))
+                var firstPurFailed = false
+                try {
+                    engine2.createPurchaseOnline(baseUrl, dummyPinHex, null, "tok-1", "p-1", 20401L, 9500L, PurchaseUnit.KILOGRAM, "Agri", "INV-2", "", idemKey)
+                } catch (_: IllegalStateException) {
+                    firstPurFailed = true
+                }
+                assertTrue(firstPurFailed)
+                assertEquals("pur-2", engine2.createPurchaseOnline(baseUrl, dummyPinHex, null, "tok-1", "p-1", 20401L, 9500L, PurchaseUnit.KILOGRAM, "Agri", "INV-2", "", idemKey).getString("id"))
+
+                // Atomic combined product + initial purchase endpoint
+                server.enqueue(MockResponse().setResponseCode(201).setBody("""{"product":{"id":"p-4"},"purchase":{"id":"pur-4"}}"""))
+                val combo = engine2.createProductAndPurchaseOnline(
+                    baseUrl, dummyPinHex, null, "tok-1", "Urad Dal", "", "", PurchaseUnit.KILOGRAM, emptyList(),
+                    20402L, 10500L, PurchaseUnit.KILOGRAM, "Agri", "INV-4", "", "88888888-8888-4888-8888-888888888888"
+                )
+                assertEquals("p-4", combo.getJSONObject("product").getString("id"))
 
                 server.enqueue(MockResponse().setResponseCode(200).setBody("""{"id":"pur-1","is_invalidated":true}"""))
                 assertTrue(engine2.invalidatePurchaseOnline(baseUrl, dummyPinHex, null, "tok-1", "pur-1", "Wrong entry").getBoolean("is_invalidated"))

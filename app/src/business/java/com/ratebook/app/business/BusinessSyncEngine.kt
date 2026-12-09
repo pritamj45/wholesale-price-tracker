@@ -50,13 +50,14 @@ class BusinessSyncEngine(
             when (value) {
                 null, JSONObject.NULL -> sb.append("null")
                 is Boolean, is Number -> sb.append(value.toString())
-                is String -> sb.append(JSONObject.quote(value))
+                is String -> appendEscapedJsonString(sb, value)
                 is JSONObject -> {
                     sb.append('{')
                     val keys = value.keys().asSequence().toList().sorted()
                     keys.forEachIndexed { idx, key ->
                         if (idx > 0) sb.append(',')
-                        sb.append(JSONObject.quote(key)).append(':')
+                        appendEscapedJsonString(sb, key)
+                        sb.append(':')
                         appendCanonicalJson(sb, value.get(key))
                     }
                     sb.append('}')
@@ -69,8 +70,31 @@ class BusinessSyncEngine(
                     }
                     sb.append(']')
                 }
-                else -> sb.append(JSONObject.quote(value.toString()))
+                else -> appendEscapedJsonString(sb, value.toString())
             }
+        }
+
+        private fun appendEscapedJsonString(sb: StringBuilder, text: String) {
+            sb.append('"')
+            for (ch in text) {
+                when (ch) {
+                    '"' -> sb.append("\\\"")
+                    '\\' -> sb.append("\\\\")
+                    '\b' -> sb.append("\\b")
+                    '\u000C' -> sb.append("\\f")
+                    '\n' -> sb.append("\\n")
+                    '\r' -> sb.append("\\r")
+                    '\t' -> sb.append("\\t")
+                    else -> {
+                        if (ch.code < 0x20) {
+                            sb.append("\\u%04x".format(ch.code))
+                        } else {
+                            sb.append(ch)
+                        }
+                    }
+                }
+            }
+            sb.append('"')
         }
     }
 
@@ -343,7 +367,8 @@ class BusinessSyncEngine(
         unit: PurchaseUnit,
         supplierName: String,
         invoiceRef: String,
-        notes: String
+        notes: String,
+        idempotencyKey: String
     ): JSONObject {
         val base = serverUrl.trimEnd('/')
         val client = PinnedLanHttpClient.create(base, spkiPinHex, nextPinHex)
@@ -355,7 +380,7 @@ class BusinessSyncEngine(
             put("supplier_name", supplierName.trim())
             put("invoice_ref", invoiceRef.trim())
             put("notes", notes.trim())
-            put("idempotency_key", UUID.randomUUID().toString())
+            put("idempotency_key", idempotencyKey)
         }.toString().toRequestBody(jsonMedia)
         val req = Request.Builder()
             .url("$base/api/v1/purchases")
@@ -364,6 +389,54 @@ class BusinessSyncEngine(
             .build()
         client.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) throw IllegalStateException("Server rejected purchase write (${resp.code})")
+            return JSONObject(resp.body!!.string())
+        }
+    }
+
+    fun createProductAndPurchaseOnline(
+        serverUrl: String,
+        spkiPinHex: String,
+        nextPinHex: String?,
+        accessToken: String,
+        name: String,
+        brandOrGrade: String,
+        packSize: String,
+        defaultUnit: PurchaseUnit,
+        aliases: List<String>,
+        purchaseDateEpochDay: Long,
+        costPaise: Long,
+        unit: PurchaseUnit,
+        supplierName: String,
+        invoiceRef: String,
+        notes: String,
+        idempotencyKey: String
+    ): JSONObject {
+        val base = serverUrl.trimEnd('/')
+        val client = PinnedLanHttpClient.create(base, spkiPinHex, nextPinHex)
+        val productObj = JSONObject().apply {
+            put("name", name.trim())
+            put("brand_or_grade", brandOrGrade.trim())
+            put("pack_size", packSize.trim())
+            put("default_unit", defaultUnit.name)
+            put("aliases", JSONArray(aliases))
+        }
+        val body = JSONObject().apply {
+            put("product", productObj)
+            put("purchase_date_epoch_day", purchaseDateEpochDay)
+            put("cost_paise", costPaise)
+            put("unit", unit.name)
+            put("supplier_name", supplierName.trim())
+            put("invoice_ref", invoiceRef.trim())
+            put("notes", notes.trim())
+            put("idempotency_key", idempotencyKey)
+        }.toString().toRequestBody(jsonMedia)
+        val req = Request.Builder()
+            .url("$base/api/v1/products-with-purchase")
+            .header("Authorization", "Bearer $accessToken")
+            .post(body)
+            .build()
+        client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) throw IllegalStateException("Server rejected combined write (${resp.code})")
             return JSONObject(resp.body!!.string())
         }
     }

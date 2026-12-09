@@ -98,7 +98,8 @@ object BusinessEditionProvider {
             unit: PurchaseUnit,
             supplierName: String,
             invoiceRef: String,
-            notes: String
+            notes: String,
+            idempotencyKey: String
         ): Result<Unit> = runCatching {
             val (db, state, token) = requireAuthorizedSession(context)
             val existing = db.businessSyncDao().findProductById(localProductId)
@@ -115,7 +116,8 @@ object BusinessEditionProvider {
                 unit = unit,
                 supplierName = supplierName,
                 invoiceRef = invoiceRef,
-                notes = notes
+                notes = notes,
+                idempotencyKey = idempotencyKey
             )
         }
 
@@ -127,12 +129,12 @@ object BusinessEditionProvider {
             unit: PurchaseUnit,
             supplierName: String,
             invoiceRef: String,
-            notes: String
+            notes: String,
+            idempotencyKey: String
         ): Result<Unit> = runCatching {
             val (db, state, token) = requireAuthorizedSession(context)
-            val engine = BusinessSyncEngine(db)
             val aliases = product.aliases.split(",").map { it.trim() }.filter { it.isNotEmpty() }
-            val createdProd = engine.createProductOnline(
+            BusinessSyncEngine(db).createProductAndPurchaseOnline(
                 serverUrl = state.serverUrl,
                 spkiPinHex = state.spkiPinSha256,
                 nextPinHex = state.nextSpkiPinSha256,
@@ -141,21 +143,14 @@ object BusinessEditionProvider {
                 brandOrGrade = product.brandOrGrade,
                 packSize = product.packSize,
                 defaultUnit = product.defaultUnit,
-                aliases = aliases
-            )
-            val prodUuid = createdProd.getString("id")
-            engine.createPurchaseOnline(
-                serverUrl = state.serverUrl,
-                spkiPinHex = state.spkiPinSha256,
-                nextPinHex = state.nextSpkiPinSha256,
-                accessToken = token,
-                productUuid = prodUuid,
+                aliases = aliases,
                 purchaseDateEpochDay = purchaseDateEpochDay,
                 costPaise = costPaise,
                 unit = unit,
                 supplierName = supplierName,
                 invoiceRef = invoiceRef,
-                notes = notes
+                notes = notes,
+                idempotencyKey = idempotencyKey
             )
         }
 
