@@ -27,10 +27,14 @@ jobs:
           gradle-version: '8.9'
 
       - name: Run Basic & Business unit tests
-        run: gradle testBasicDebugUnitTest testBusinessDebugUnitTest
+        run: |
+          gradle testBasicDebugUnitTest
+          gradle testBusinessDebugUnitTest
 
       - name: Build Basic & Business debug APKs
-        run: gradle assembleBasicDebug assembleBusinessDebug
+        run: |
+          gradle assembleBasicDebug
+          gradle assembleBusinessDebug
 
       - name: Verify Basic flavor has NO INTERNET permission
         run: |
@@ -58,7 +62,9 @@ jobs:
           RATEBOOK_KEYSTORE_PASSWORD: ${{ secrets.RATEBOOK_KEYSTORE_PASSWORD }}
           RATEBOOK_KEY_ALIAS: ${{ secrets.RATEBOOK_KEY_ALIAS }}
           RATEBOOK_KEY_PASSWORD: ${{ secrets.RATEBOOK_KEY_PASSWORD }}
-        run: gradle assembleBasicRelease assembleBusinessRelease
+        run: |
+          gradle assembleBasicRelease
+          gradle assembleBusinessRelease
 
       - name: Upload Basic Debug APK artifact
         uses: actions/upload-artifact@v4
