@@ -136,6 +136,7 @@ class BusinessSyncAndRecoveryRobolectricTest {
                 db1.close()
             }
 
+            var persistedOpKey: String? = null
             // D. Simulate app restart: retry ACK succeeds, clears pending state, and test all online write paths
             val db2 = Room.databaseBuilder(context, RateBookDatabase::class.java, dbName)
                 .allowMainThreadQueries()
@@ -173,7 +174,7 @@ class BusinessSyncAndRecoveryRobolectricTest {
                     firstPurFailed = true
                 }
                 assertTrue(firstPurFailed)
-                val persistedOpKey = db2.businessSyncDao().getSyncState()!!.pendingOpKey
+                persistedOpKey = db2.businessSyncDao().getSyncState()!!.pendingOpKey
                 assertNotNull(persistedOpKey)
             } finally {
                 db2.close()
