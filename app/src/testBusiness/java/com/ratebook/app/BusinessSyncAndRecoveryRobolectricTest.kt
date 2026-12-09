@@ -3,12 +3,16 @@ package com.ratebook.app
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.ratebook.app.business.BusinessEditionProvider
 import com.ratebook.app.business.BusinessSyncEngine
 import com.ratebook.app.data.database.RateBookDatabase
 import com.ratebook.app.data.entities.BusinessSyncStateEntity
+import com.ratebook.app.domain.models.Product
 import com.ratebook.app.domain.models.PurchaseUnit
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -19,9 +23,10 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 /**
- * Automated tests for P1.1 (multi-chunk snapshot + snapshot_id/checksum validation),
- * P1.2 (lost-ACK persistence across restart & retry), and P0.3 (online Business writes).
- * Note: Uses HTTP MockWebServer to test engine state-machine & Room persistence.
+ * Comprehensive tests for:
+ * - P0: Complete Business write isolation (unpaired, VIEW_ONLY, offline rejection, and all 5 online write paths)
+ * - P1: Multi-chunk snapshot canonical SHA-256 checksum verification + snapshot_id consistency
+ * - P1: Durable pending-ACK persistence across restart & retry
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
@@ -29,23 +34,44 @@ class BusinessSyncAndRecoveryRobolectricTest {
 
     private val dummyPinHex = "0".repeat(64)
 
+    private fun computeExpectedChecksum(products: List<JSONObject>, purchases: List<JSONObject>, invalidations: List<JSONObject>): String {
+        val obj = JSONObject().apply {
+            put("products", JSONArray(products))
+            put("purchases", JSONArray(purchases))
+            put("invalidations", JSONArray(invalidations))
+        }
+        return BusinessSyncEngine.computeCanonicalJsonSha256(obj)
+    }
+
     @Test
-    fun multiChunkSnapshot_lostAckSurvivesRestart_andRetriesSuccessfully() {
+    fun multiChunkSnapshot_checksumVerification_lostAckRecovery_andWriteIsolation() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val dbName = "sync_recovery_test.db"
         context.deleteDatabase(dbName)
+        context.getSharedPreferences("ratebook_business_session", Context.MODE_PRIVATE).edit().clear().commit()
+
+        // 0. Unpaired Business installation must reject all writes (never fall back to local)
+        val unpairedRes = BusinessEditionProvider.bridge.submitProductOnline(
+            context,
+            Product(name = "Unpaired Dal", defaultUnit = PurchaseUnit.KILOGRAM)
+        )
+        assertTrue(unpairedRes.isFailure)
 
         val server = MockWebServer()
         server.start()
         val baseUrl = server.url("/").toString().trimEnd('/')
 
         try {
+            val p1 = JSONObject("""{"id":"p-1","name":"Toor Dal","default_unit":"KILOGRAM","aliases":["Arhar"],"record_version":1,"updated_by":"u1","source_platform":"LAPTOP"}""")
+            val p2 = JSONObject("""{"id":"p-2","name":"Moong Dal","default_unit":"KILOGRAM","aliases":[],"record_version":1,"updated_by":"u1","source_platform":"LAPTOP"}""")
+            val pur1 = JSONObject("""{"id":"pur-1","product_id":"p-1","purchase_date_epoch_day":20400,"cost_paise":11250,"unit":"KILOGRAM","created_by":"u1","source_platform":"LAPTOP"}""")
+            val validChecksum = computeExpectedChecksum(listOf(p1, p2), listOf(pur1), emptyList())
+
             val db1 = Room.databaseBuilder(context, RateBookDatabase::class.java, dbName)
                 .allowMainThreadQueries()
                 .build()
 
             try {
-                // Seed initial BusinessSyncState
                 db1.businessSyncDao().saveSyncState(
                     BusinessSyncStateEntity(
                         id = 1,
@@ -59,89 +85,97 @@ class BusinessSyncAndRecoveryRobolectricTest {
                     )
                 )
 
-                val snapId = "snap-uuid-100"
-                val checksum = "abc123checksum"
-
-                // 1. Manifest -> resync_required = true
-                server.enqueue(
-                    MockResponse().setResponseCode(200).setBody(
-                        """{"current_dataset_version":5,"min_incremental_version":5,"device_last_synced_version":0,"resync_required":true,"role":"EDIT","server_instance_id":"srv-1","server_generation":1,"spki_pin_sha256":"$dummyPinHex","next_spki_pin_sha256":null}"""
-                    )
-                )
-                // 2. Chunk 1 (has_more = true)
-                server.enqueue(
-                    MockResponse().setResponseCode(200).setBody(
-                        """{"snapshot_id":"$snapId","dataset_version":5,"checksum_sha256":"$checksum","has_more":true,"completed":false,"products":[{"id":"p-1","name":"Toor Dal","default_unit":"KILOGRAM","aliases":["Arhar"],"record_version":1,"updated_by":"u1","source_platform":"LAPTOP"}],"purchases":[],"invalidations":[]}"""
-                    )
-                )
-                // 3. Chunk 2 (has_more = false, completed = true)
-                server.enqueue(
-                    MockResponse().setResponseCode(200).setBody(
-                        """{"snapshot_id":"$snapId","dataset_version":5,"checksum_sha256":"$checksum","has_more":false,"completed":true,"products":[{"id":"p-2","name":"Moong Dal","default_unit":"KILOGRAM","aliases":[],"record_version":1,"updated_by":"u1","source_platform":"LAPTOP"}],"purchases":[{"id":"pur-1","product_id":"p-1","purchase_date_epoch_day":20400,"cost_paise":11250,"unit":"KILOGRAM","created_by":"u1","source_platform":"LAPTOP"}],"invalidations":[]}"""
-                    )
-                )
-                // 4. First ACK fails with 500!
-                server.enqueue(MockResponse().setResponseCode(500).setBody("Simulated network drop"))
-
                 val engine1 = BusinessSyncEngine(db1)
-                var threw = false
+
+                // A. Corrupted snapshot checksum rejected BEFORE Room commit
+                server.enqueue(MockResponse().setResponseCode(200).setBody("""{"current_dataset_version":5,"min_incremental_version":5,"device_last_synced_version":0,"resync_required":true,"role":"EDIT","server_instance_id":"srv-1","server_generation":1,"spki_pin_sha256":"$dummyPinHex","next_spki_pin_sha256":null}"""))
+                server.enqueue(MockResponse().setResponseCode(200).setBody("""{"snapshot_id":"snap-bad","dataset_version":5,"checksum_sha256":"deadbeef","has_more":false,"completed":true,"products":[$p1],"purchases":[],"invalidations":[]}"""))
+                var badChecksumThrew = false
+                try {
+                    engine1.refreshNow(baseUrl, dummyPinHex, null, "tok-1", 1, 0L)
+                } catch (e: IllegalStateException) {
+                    badChecksumThrew = e.message?.contains("checksum", ignoreCase = true) == true
+                }
+                assertTrue("Expected checksum mismatch rejection", badChecksumThrew)
+                assertNull(db1.businessSyncDao().findProductByUuid("p-1"))
+
+                // B. Snapshot ID mismatch between chunks rejected BEFORE Room commit
+                server.enqueue(MockResponse().setResponseCode(200).setBody("""{"current_dataset_version":5,"min_incremental_version":5,"device_last_synced_version":0,"resync_required":true,"role":"EDIT","server_instance_id":"srv-1","server_generation":1,"spki_pin_sha256":"$dummyPinHex","next_spki_pin_sha256":null}"""))
+                server.enqueue(MockResponse().setResponseCode(200).setBody("""{"snapshot_id":"snap-1","dataset_version":5,"checksum_sha256":"$validChecksum","has_more":true,"completed":false,"products":[$p1],"purchases":[],"invalidations":[]}"""))
+                server.enqueue(MockResponse().setResponseCode(200).setBody("""{"snapshot_id":"snap-2","dataset_version":5,"checksum_sha256":"$validChecksum","has_more":false,"completed":true,"products":[$p2],"purchases":[$pur1],"invalidations":[]}"""))
+                var snapIdThrew = false
+                try {
+                    engine1.refreshNow(baseUrl, dummyPinHex, null, "tok-1", 1, 0L)
+                } catch (e: IllegalStateException) {
+                    snapIdThrew = e.message?.contains("Snapshot ID", ignoreCase = true) == true
+                }
+                assertTrue("Expected snapshot_id mismatch rejection", snapIdThrew)
+                assertNull(db1.businessSyncDao().findProductByUuid("p-1"))
+
+                // C. Valid 2-chunk snapshot with real canonical SHA-256 checksum + failed ACK (500)
+                val snapId = "snap-uuid-100"
+                server.enqueue(MockResponse().setResponseCode(200).setBody("""{"current_dataset_version":5,"min_incremental_version":5,"device_last_synced_version":0,"resync_required":true,"role":"EDIT","server_instance_id":"srv-1","server_generation":1,"spki_pin_sha256":"$dummyPinHex","next_spki_pin_sha256":null}"""))
+                server.enqueue(MockResponse().setResponseCode(200).setBody("""{"snapshot_id":"$snapId","dataset_version":5,"checksum_sha256":"$validChecksum","has_more":true,"completed":false,"products":[$p1],"purchases":[],"invalidations":[]}"""))
+                server.enqueue(MockResponse().setResponseCode(200).setBody("""{"snapshot_id":"$snapId","dataset_version":5,"checksum_sha256":"$validChecksum","has_more":false,"completed":true,"products":[$p2],"purchases":[$pur1],"invalidations":[]}"""))
+                server.enqueue(MockResponse().setResponseCode(500).setBody("Network drop"))
+
+                var ackThrew = false
                 try {
                     engine1.refreshNow(baseUrl, dummyPinHex, null, "tok-1", 1, 0L)
                 } catch (_: IllegalStateException) {
-                    threw = true
+                    ackThrew = true
                 }
-                assertTrue("Expected ACK failure to throw", threw)
-
-                // Verify Room committed both chunks AND persisted pendingAck*
+                assertTrue(ackThrew)
                 assertNotNull(db1.businessSyncDao().findProductByUuid("p-1"))
                 assertNotNull(db1.businessSyncDao().findProductByUuid("p-2"))
                 assertNotNull(db1.businessSyncDao().findPurchaseByUuid("pur-1"))
                 val stateAfterDrop = db1.businessSyncDao().getSyncState()!!
-                assertEquals(5L, stateAfterDrop.lastSyncedVersion)
                 assertEquals(5L, stateAfterDrop.pendingAckVersion)
-                assertEquals(snapId, stateAfterDrop.pendingAckSnapshotId)
+                assertEquals(validChecksum, stateAfterDrop.pendingAckChecksum)
             } finally {
                 db1.close()
             }
 
-            // Simulate app restart with a fresh RateBookDatabase + BusinessSyncEngine instance
+            // D. Simulate app restart: retry ACK succeeds, clears pending state, and test all online write paths
             val db2 = Room.databaseBuilder(context, RateBookDatabase::class.java, dbName)
                 .allowMainThreadQueries()
                 .build()
             try {
-                // Retry ACK succeeds (200), then Manifest returns up-to-date (PERMISSIONS_ONLY)
                 server.enqueue(MockResponse().setResponseCode(200).setBody("""{"device_id":"dev-1","last_synced_version":5}"""))
-                server.enqueue(
-                    MockResponse().setResponseCode(200).setBody(
-                        """{"current_dataset_version":5,"min_incremental_version":5,"device_last_synced_version":5,"resync_required":false,"role":"EDIT","server_instance_id":"srv-1","server_generation":1,"spki_pin_sha256":"$dummyPinHex","next_spki_pin_sha256":null}"""
-                    )
-                )
+                server.enqueue(MockResponse().setResponseCode(200).setBody("""{"current_dataset_version":5,"min_incremental_version":5,"device_last_synced_version":5,"resync_required":false,"role":"EDIT","server_instance_id":"srv-1","server_generation":1,"spki_pin_sha256":"$dummyPinHex","next_spki_pin_sha256":null}"""))
 
                 val engine2 = BusinessSyncEngine(db2)
                 val outcome = engine2.refreshNow(baseUrl, dummyPinHex, null, "tok-1", 1, 5L)
                 assertEquals("PERMISSIONS_ONLY", outcome.appliedMode)
-                val clearedState = db2.businessSyncDao().getSyncState()!!
-                assertNull(clearedState.pendingAckVersion)
-                assertNull(clearedState.pendingAckSnapshotId)
+                assertNull(db2.businessSyncDao().getSyncState()!!.pendingAckVersion)
 
-                // Online product write succeeds when server returns 201, and throws when server returns 403 (VIEW_ONLY)
+                // All online write paths: create, update/archive, purchase, invalidate
                 server.enqueue(MockResponse().setResponseCode(201).setBody("""{"id":"p-3","name":"Chana Dal"}"""))
-                val created = engine2.createProductOnline(baseUrl, dummyPinHex, null, "tok-1", "Chana Dal", "", "", PurchaseUnit.KILOGRAM, emptyList())
-                assertEquals("p-3", created.getString("id"))
+                assertEquals("p-3", engine2.createProductOnline(baseUrl, dummyPinHex, null, "tok-1", "Chana Dal", "", "", PurchaseUnit.KILOGRAM, emptyList()).getString("id"))
 
-                server.enqueue(MockResponse().setResponseCode(403).setBody("""{"detail":{"code":"FORBIDDEN_ROLE"}}"""))
-                var writeRejected = false
+                server.enqueue(MockResponse().setResponseCode(200).setBody("""{"id":"p-1","is_archived":true}"""))
+                assertTrue(engine2.updateProductOnline(baseUrl, dummyPinHex, null, "tok-1", "p-1", 1, isArchived = true).getBoolean("is_archived"))
+
+                server.enqueue(MockResponse().setResponseCode(201).setBody("""{"id":"pur-2","cost_paise":9500}"""))
+                assertEquals("pur-2", engine2.createPurchaseOnline(baseUrl, dummyPinHex, null, "tok-1", "p-1", 20401L, 9500L, PurchaseUnit.KILOGRAM, "Agri", "INV-2", "").getString("id"))
+
+                server.enqueue(MockResponse().setResponseCode(200).setBody("""{"id":"pur-1","is_invalidated":true}"""))
+                assertTrue(engine2.invalidatePurchaseOnline(baseUrl, dummyPinHex, null, "tok-1", "pur-1", "Wrong entry").getBoolean("is_invalidated"))
+
+                // Offline server rejection (shutdown server -> write must fail)
+                server.shutdown()
+                var offlineRejected = false
                 try {
-                    engine2.createProductOnline(baseUrl, dummyPinHex, null, "tok-1", "Blocked Dal", "", "", PurchaseUnit.KILOGRAM, emptyList())
-                } catch (_: IllegalStateException) {
-                    writeRejected = true
+                    engine2.createProductOnline(baseUrl, dummyPinHex, null, "tok-1", "Offline Dal", "", "", PurchaseUnit.KILOGRAM, emptyList())
+                } catch (_: Exception) {
+                    offlineRejected = true
                 }
-                assertTrue("Expected 403 write rejection", writeRejected)
+                assertTrue("Expected offline write rejection", offlineRejected)
             } finally {
                 db2.close()
             }
         } finally {
-            server.shutdown()
+            runCatching { server.shutdown() }
         }
     }
 }

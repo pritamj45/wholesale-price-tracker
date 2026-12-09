@@ -12,6 +12,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.security.MessageDigest
 import java.util.UUID
 
 data class RefreshOutcome(
@@ -22,8 +23,8 @@ data class RefreshOutcome(
 )
 
 /**
- * Manual "Refresh Data & Permissions" & Online Write engine (P0.3, P1.1, P1.2 Remediated).
- * - Enforces consistent snapshot_id & dataset_version across all chunks
+ * Manual "Refresh Data & Permissions" & Online Write engine.
+ * - Enforces consistent snapshot_id, dataset_version, and canonical SHA-256 checksum over downloaded content
  * - Retries durable pending-ACK before advancing to next sync cycle
  * - Routes all Business writes through authenticated LAN server APIs (no offline writes)
  */
@@ -32,6 +33,46 @@ class BusinessSyncEngine(
 ) {
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
     private val syncDao = database.businessSyncDao()
+
+    companion object {
+        /**
+         * Canonical JSON serializer matching Python `json.dumps(obj, sort_keys=True, separators=(",", ":"))`
+         * and returning lowercase SHA-256 hex digest.
+         */
+        fun computeCanonicalJsonSha256(obj: JSONObject): String {
+            val sb = StringBuilder()
+            appendCanonicalJson(sb, obj)
+            val digest = MessageDigest.getInstance("SHA-256").digest(sb.toString().toByteArray(Charsets.UTF_8))
+            return digest.joinToString("") { "%02x".format(it) }
+        }
+
+        private fun appendCanonicalJson(sb: StringBuilder, value: Any?) {
+            when (value) {
+                null, JSONObject.NULL -> sb.append("null")
+                is Boolean, is Number -> sb.append(value.toString())
+                is String -> sb.append(JSONObject.quote(value))
+                is JSONObject -> {
+                    sb.append('{')
+                    val keys = value.keys().asSequence().toList().sorted()
+                    keys.forEachIndexed { idx, key ->
+                        if (idx > 0) sb.append(',')
+                        sb.append(JSONObject.quote(key)).append(':')
+                        appendCanonicalJson(sb, value.get(key))
+                    }
+                    sb.append('}')
+                }
+                is JSONArray -> {
+                    sb.append('[')
+                    for (i in 0 until value.length()) {
+                        if (i > 0) sb.append(',')
+                        appendCanonicalJson(sb, value.get(i))
+                    }
+                    sb.append(']')
+                }
+                else -> sb.append(JSONObject.quote(value.toString()))
+            }
+        }
+    }
 
     fun refreshNow(
         serverUrl: String,
@@ -44,7 +85,7 @@ class BusinessSyncEngine(
         val base = serverUrl.trimEnd('/')
         val client = PinnedLanHttpClient.create(base, spkiPinHex, nextPinHex)
 
-        // P1.2: Retry any unacknowledged prior commit before advancing; if retry fails, abort cycle
+        // P1.2: Retry any unacknowledged prior commit before advancing
         val existingState = syncDao.getSyncState()
         if (existingState?.pendingAckVersion != null) {
             sendAckAndClearPending(
@@ -88,12 +129,11 @@ class BusinessSyncEngine(
         val mode: String
 
         if (resyncRequired || localLastSyncedVersion == 0L) {
-            // P1.1: Multi-chunk snapshot retrieval with snapshot_id, dataset_version & checksum validation
             val chunkLimit = 2000
             var chunkOffset = 0
-            val allProducts = mutableListOf<JSONObject>()
-            val allPurchases = mutableListOf<JSONObject>()
-            val allInvalidations = mutableListOf<JSONObject>()
+            val allProductsArr = JSONArray()
+            val allPurchasesArr = JSONArray()
+            val allInvalidationsArr = JSONArray()
             var snapId: String? = null
             var snapChecksum: String? = null
             var snapVersion: Long? = null
@@ -125,12 +165,12 @@ class BusinessSyncEngine(
                 snapChecksum = chunkChecksum
 
                 val pArr = snap.getJSONArray("products")
-                for (i in 0 until pArr.length()) allProducts.add(pArr.getJSONObject(i))
+                for (i in 0 until pArr.length()) allProductsArr.put(pArr.getJSONObject(i))
                 val purArr = snap.getJSONArray("purchases")
-                for (i in 0 until purArr.length()) allPurchases.add(purArr.getJSONObject(i))
+                for (i in 0 until purArr.length()) allPurchasesArr.put(purArr.getJSONObject(i))
                 if (chunkOffset == 0) {
                     val invArr = snap.getJSONArray("invalidations")
-                    for (i in 0 until invArr.length()) allInvalidations.add(invArr.getJSONObject(i))
+                    for (i in 0 until invArr.length()) allInvalidationsArr.put(invArr.getJSONObject(i))
                 }
 
                 if (!snap.getBoolean("has_more")) {
@@ -140,6 +180,17 @@ class BusinessSyncEngine(
                     break
                 }
                 chunkOffset += chunkLimit
+            }
+
+            // P1: Verify canonical SHA-256 checksum over complete logical snapshot BEFORE Room commit
+            val logicalPayload = JSONObject().apply {
+                put("products", allProductsArr)
+                put("purchases", allPurchasesArr)
+                put("invalidations", allInvalidationsArr)
+            }
+            val computedChecksum = computeCanonicalJsonSha256(logicalPayload)
+            if (computedChecksum != snapChecksum) {
+                throw IllegalStateException("Snapshot checksum mismatch: expected $snapChecksum, got $computedChecksum")
             }
 
             snapshotId = snapId
@@ -153,14 +204,15 @@ class BusinessSyncEngine(
                 syncDao.clearBusinessSyncedProducts()
 
                 val productLocalIds = mutableMapOf<String, Long>()
-                for (p in allProducts) {
-                    val pUuid = p.getString("id")
+                for (i in 0 until allProductsArr.length()) {
+                    val p = allProductsArr.getJSONObject(i)
                     val localId = safeUpsertProduct(p)
-                    productLocalIds[pUuid] = localId
+                    productLocalIds[p.getString("id")] = localId
                 }
 
                 val purchaseLocalIds = mutableMapOf<String, Long>()
-                for (pr in allPurchases) {
+                for (i in 0 until allPurchasesArr.length()) {
+                    val pr = allPurchasesArr.getJSONObject(i)
                     val prodLocalId = productLocalIds[pr.getString("product_id")] ?: continue
                     val localPurchaseId = syncDao.insertPurchaseIfAbsent(purchaseFromJson(pr, prodLocalId))
                     if (localPurchaseId > 0L) {
@@ -168,7 +220,8 @@ class BusinessSyncEngine(
                     }
                 }
 
-                for (inv in allInvalidations) {
+                for (i in 0 until allInvalidationsArr.length()) {
+                    val inv = allInvalidationsArr.getJSONObject(i)
                     val pUuid = inv.getString("purchase_record_id")
                     val localPurchaseId = purchaseLocalIds[pUuid] ?: syncDao.findPurchaseByUuid(pUuid)?.id ?: continue
                     val reason = inv.getString("reason")
@@ -243,6 +296,42 @@ class BusinessSyncEngine(
         }
     }
 
+    fun updateProductOnline(
+        serverUrl: String,
+        spkiPinHex: String,
+        nextPinHex: String?,
+        accessToken: String,
+        productUuid: String,
+        expectedRecordVersion: Int,
+        name: String? = null,
+        brandOrGrade: String? = null,
+        packSize: String? = null,
+        defaultUnit: PurchaseUnit? = null,
+        aliases: List<String>? = null,
+        isArchived: Boolean? = null
+    ): JSONObject {
+        val base = serverUrl.trimEnd('/')
+        val client = PinnedLanHttpClient.create(base, spkiPinHex, nextPinHex)
+        val body = JSONObject().apply {
+            put("expected_record_version", expectedRecordVersion)
+            if (name != null) put("name", name.trim())
+            if (brandOrGrade != null) put("brand_or_grade", brandOrGrade.trim())
+            if (packSize != null) put("pack_size", packSize.trim())
+            if (defaultUnit != null) put("default_unit", defaultUnit.name)
+            if (aliases != null) put("aliases", JSONArray(aliases))
+            if (isArchived != null) put("is_archived", isArchived)
+        }.toString().toRequestBody(jsonMedia)
+        val req = Request.Builder()
+            .url("$base/api/v1/products/$productUuid")
+            .header("Authorization", "Bearer $accessToken")
+            .patch(body)
+            .build()
+        client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) throw IllegalStateException("Server rejected product update (${resp.code})")
+            return JSONObject(resp.body!!.string())
+        }
+    }
+
     fun createPurchaseOnline(
         serverUrl: String,
         spkiPinHex: String,
@@ -275,6 +364,30 @@ class BusinessSyncEngine(
             .build()
         client.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) throw IllegalStateException("Server rejected purchase write (${resp.code})")
+            return JSONObject(resp.body!!.string())
+        }
+    }
+
+    fun invalidatePurchaseOnline(
+        serverUrl: String,
+        spkiPinHex: String,
+        nextPinHex: String?,
+        accessToken: String,
+        purchaseUuid: String,
+        reason: String
+    ): JSONObject {
+        val base = serverUrl.trimEnd('/')
+        val client = PinnedLanHttpClient.create(base, spkiPinHex, nextPinHex)
+        val body = JSONObject().apply {
+            put("reason", reason.trim())
+        }.toString().toRequestBody(jsonMedia)
+        val req = Request.Builder()
+            .url("$base/api/v1/purchases/$purchaseUuid/invalidate")
+            .header("Authorization", "Bearer $accessToken")
+            .post(body)
+            .build()
+        client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) throw IllegalStateException("Server rejected invalidation (${resp.code})")
             return JSONObject(resp.body!!.string())
         }
     }

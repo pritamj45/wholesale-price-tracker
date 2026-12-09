@@ -12,7 +12,7 @@ import androidx.compose.ui.platform.LocalContext
 import com.ratebook.app.data.database.RateBookDatabase
 import com.ratebook.app.data.entities.BusinessSyncStateEntity
 import com.ratebook.app.domain.models.Product
-import com.ratebook.app.domain.models.PurchaseRecord
+import com.ratebook.app.domain.models.PurchaseUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -20,31 +20,119 @@ import kotlinx.coroutines.withContext
 object BusinessEditionProvider {
     private const val PREFS_NAME = "ratebook_business_session"
 
+    private fun requireAuthorizedSession(context: Context): Triple<RateBookDatabase, BusinessSyncStateEntity, String> {
+        val db = RateBookDatabase.getInstance(context)
+        val state = db.businessSyncDao().getSyncState()
+        val token = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString("access_token", "").orEmpty()
+        if (state == null || state.serverUrl.isBlank() || token.isBlank()) {
+            error("Device is not paired with a RateBook Business server")
+        }
+        if (state.currentRole !in setOf("ADMIN", "EDIT")) {
+            error("View Only role: editing is disabled")
+        }
+        return Triple(db, state, token)
+    }
+
     val bridge: BusinessEditionBridge = object : BusinessEditionBridge {
         override val isBusinessAvailable: Boolean = true
 
-        override fun isBusinessModeActive(context: Context): Boolean {
-            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            return !prefs.getString("access_token", "").isNullOrBlank()
-        }
-
-        override fun canWriteInBusinessMode(context: Context): Boolean {
-            val state = RateBookDatabase.getInstance(context).businessSyncDao().getSyncState()
-            return state?.currentRole in setOf("ADMIN", "EDIT")
-        }
-
         override fun submitProductOnline(context: Context, product: Product): Result<Unit> = runCatching {
-            val db = RateBookDatabase.getInstance(context)
-            val state = db.businessSyncDao().getSyncState()
-                ?: error("Business server not paired")
-            if (state.currentRole !in setOf("ADMIN", "EDIT")) {
-                error("View Only role: editing is disabled")
-            }
-            val token = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .getString("access_token", "").orEmpty()
-            if (token.isBlank()) error("Missing Business session token")
+            val (db, state, token) = requireAuthorizedSession(context)
+            val engine = BusinessSyncEngine(db)
             val aliases = product.aliases.split(",").map { it.trim() }.filter { it.isNotEmpty() }
-            BusinessSyncEngine(db).createProductOnline(
+            if (product.id > 0L) {
+                val existing = db.businessSyncDao().findProductById(product.id)
+                    ?: error("Synced product not found locally; refresh first")
+                val pUuid = existing.uuid ?: error("Product has no server UUID")
+                engine.updateProductOnline(
+                    serverUrl = state.serverUrl,
+                    spkiPinHex = state.spkiPinSha256,
+                    nextPinHex = state.nextSpkiPinSha256,
+                    accessToken = token,
+                    productUuid = pUuid,
+                    expectedRecordVersion = existing.recordVersion,
+                    name = product.name,
+                    brandOrGrade = product.brandOrGrade,
+                    packSize = product.packSize,
+                    defaultUnit = product.defaultUnit,
+                    aliases = aliases
+                )
+            } else {
+                engine.createProductOnline(
+                    serverUrl = state.serverUrl,
+                    spkiPinHex = state.spkiPinSha256,
+                    nextPinHex = state.nextSpkiPinSha256,
+                    accessToken = token,
+                    name = product.name,
+                    brandOrGrade = product.brandOrGrade,
+                    packSize = product.packSize,
+                    defaultUnit = product.defaultUnit,
+                    aliases = aliases
+                )
+            }
+        }
+
+        override fun setProductArchivedOnline(context: Context, localProductId: Long, archived: Boolean): Result<Unit> =
+            runCatching {
+                val (db, state, token) = requireAuthorizedSession(context)
+                val existing = db.businessSyncDao().findProductById(localProductId)
+                    ?: error("Product not found locally; refresh first")
+                val pUuid = existing.uuid ?: error("Product has no server UUID")
+                BusinessSyncEngine(db).updateProductOnline(
+                    serverUrl = state.serverUrl,
+                    spkiPinHex = state.spkiPinSha256,
+                    nextPinHex = state.nextSpkiPinSha256,
+                    accessToken = token,
+                    productUuid = pUuid,
+                    expectedRecordVersion = existing.recordVersion,
+                    isArchived = archived
+                )
+            }
+
+        override fun submitPurchaseOnline(
+            context: Context,
+            localProductId: Long,
+            purchaseDateEpochDay: Long,
+            costPaise: Long,
+            unit: PurchaseUnit,
+            supplierName: String,
+            invoiceRef: String,
+            notes: String
+        ): Result<Unit> = runCatching {
+            val (db, state, token) = requireAuthorizedSession(context)
+            val existing = db.businessSyncDao().findProductById(localProductId)
+                ?: error("Product not found locally; refresh first")
+            val pUuid = existing.uuid ?: error("Product has no server UUID")
+            BusinessSyncEngine(db).createPurchaseOnline(
+                serverUrl = state.serverUrl,
+                spkiPinHex = state.spkiPinSha256,
+                nextPinHex = state.nextSpkiPinSha256,
+                accessToken = token,
+                productUuid = pUuid,
+                purchaseDateEpochDay = purchaseDateEpochDay,
+                costPaise = costPaise,
+                unit = unit,
+                supplierName = supplierName,
+                invoiceRef = invoiceRef,
+                notes = notes
+            )
+        }
+
+        override fun createProductAndPurchaseOnline(
+            context: Context,
+            product: Product,
+            purchaseDateEpochDay: Long,
+            costPaise: Long,
+            unit: PurchaseUnit,
+            supplierName: String,
+            invoiceRef: String,
+            notes: String
+        ): Result<Unit> = runCatching {
+            val (db, state, token) = requireAuthorizedSession(context)
+            val engine = BusinessSyncEngine(db)
+            val aliases = product.aliases.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+            val createdProd = engine.createProductOnline(
                 serverUrl = state.serverUrl,
                 spkiPinHex = state.spkiPinSha256,
                 nextPinHex = state.nextSpkiPinSha256,
@@ -55,31 +143,35 @@ object BusinessEditionProvider {
                 defaultUnit = product.defaultUnit,
                 aliases = aliases
             )
+            val prodUuid = createdProd.getString("id")
+            engine.createPurchaseOnline(
+                serverUrl = state.serverUrl,
+                spkiPinHex = state.spkiPinSha256,
+                nextPinHex = state.nextSpkiPinSha256,
+                accessToken = token,
+                productUuid = prodUuid,
+                purchaseDateEpochDay = purchaseDateEpochDay,
+                costPaise = costPaise,
+                unit = unit,
+                supplierName = supplierName,
+                invoiceRef = invoiceRef,
+                notes = notes
+            )
         }
 
-        override fun submitPurchaseOnline(context: Context, productUuid: String, record: PurchaseRecord): Result<Unit> =
+        override fun invalidatePurchaseOnline(context: Context, localPurchaseId: Long, reason: String): Result<Unit> =
             runCatching {
-                val db = RateBookDatabase.getInstance(context)
-                val state = db.businessSyncDao().getSyncState()
-                    ?: error("Business server not paired")
-                if (state.currentRole !in setOf("ADMIN", "EDIT")) {
-                    error("View Only role: recording purchases is disabled")
-                }
-                val token = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                    .getString("access_token", "").orEmpty()
-                if (token.isBlank()) error("Missing Business session token")
-                BusinessSyncEngine(db).createPurchaseOnline(
+                val (db, state, token) = requireAuthorizedSession(context)
+                val existing = db.businessSyncDao().findPurchaseById(localPurchaseId)
+                    ?: error("Purchase not found locally; refresh first")
+                val purUuid = existing.uuid ?: error("Purchase has no server UUID")
+                BusinessSyncEngine(db).invalidatePurchaseOnline(
                     serverUrl = state.serverUrl,
                     spkiPinHex = state.spkiPinSha256,
                     nextPinHex = state.nextSpkiPinSha256,
                     accessToken = token,
-                    productUuid = productUuid,
-                    purchaseDateEpochDay = record.purchaseDateEpochDay,
-                    costPaise = record.costPaise,
-                    unit = record.unit,
-                    supplierName = record.supplierName,
-                    invoiceRef = record.invoiceRef,
-                    notes = record.notes
+                    purchaseUuid = purUuid,
+                    reason = reason
                 )
             }
 

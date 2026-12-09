@@ -12,6 +12,9 @@ import com.ratebook.app.data.entities.PurchaseRecordEntity
 
 @Dao
 interface BusinessSyncDao {
+    @Query("SELECT * FROM products WHERE id = :id LIMIT 1")
+    fun findProductById(id: Long): ProductEntity?
+
     @Query("SELECT * FROM products WHERE uuid = :uuid LIMIT 1")
     fun findProductByUuid(uuid: String): ProductEntity?
 
@@ -24,6 +27,9 @@ interface BusinessSyncDao {
 
     @Query("UPDATE products SET isArchived = 1, recordVersion = :recordVersion, updatedAtMillis = :updatedAt WHERE uuid = :uuid")
     fun archiveProductByUuid(uuid: String, recordVersion: Int, updatedAt: Long)
+
+    @Query("SELECT * FROM purchase_records WHERE id = :id LIMIT 1")
+    fun findPurchaseById(id: Long): PurchaseRecordEntity?
 
     @Query("SELECT * FROM purchase_records WHERE uuid = :uuid LIMIT 1")
     fun findPurchaseByUuid(uuid: String): PurchaseRecordEntity?

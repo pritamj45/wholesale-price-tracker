@@ -358,7 +358,7 @@ private fun RateBookRoot(
                     showArchived = showArchived,
                     onToggleShowArchived = viewModel::toggleShowArchivedProducts,
                     onSaveProduct = { prod ->
-                        if (BusinessEditionProvider.bridge.isBusinessModeActive(context)) {
+                        if (BusinessEditionProvider.bridge.isBusinessAvailable) {
                             scope.launch(kotlinx.coroutines.Dispatchers.IO) {
                                 val res = BusinessEditionProvider.bridge.submitProductOnline(context, prod)
                                 res.onSuccess {
@@ -371,7 +371,20 @@ private fun RateBookRoot(
                             viewModel.saveProduct(prod)
                         }
                     },
-                    onSetArchived = viewModel::setProductArchived,
+                    onSetArchived = { productId, archived ->
+                        if (BusinessEditionProvider.bridge.isBusinessAvailable) {
+                            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                val res = BusinessEditionProvider.bridge.setProductArchivedOnline(context, productId, archived)
+                                res.onSuccess {
+                                    viewModel.notifyMessage("Archive updated on Business server. Tap Refresh to sync.")
+                                }.onFailure { err ->
+                                    viewModel.notifyMessage("Business archive rejected: ${err.message}")
+                                }
+                            }
+                        } else {
+                            viewModel.setProductArchived(productId, archived)
+                        }
+                    },
                     onProductClick = { productId ->
                         navController.navigate("history/$productId")
                     }
@@ -485,7 +498,20 @@ private fun RateBookRoot(
                     onAddPurchase = { id ->
                         navController.navigate("add_purchase?productId=$id")
                     },
-                    onInvalidatePurchase = viewModel::invalidatePurchase
+                    onInvalidatePurchase = { purchaseId, reason ->
+                        if (BusinessEditionProvider.bridge.isBusinessAvailable) {
+                            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                val res = BusinessEditionProvider.bridge.invalidatePurchaseOnline(context, purchaseId, reason)
+                                res.onSuccess {
+                                    viewModel.notifyMessage("Invalidated on Business server. Tap Refresh to sync.")
+                                }.onFailure { err ->
+                                    viewModel.notifyMessage("Business invalidation rejected: ${err.message}")
+                                }
+                            }
+                        } else {
+                            viewModel.invalidatePurchase(purchaseId, reason)
+                        }
+                    }
                 )
             }
 
@@ -505,28 +531,56 @@ private fun RateBookRoot(
                     initialProductId = if (argId > 0L) argId else null,
                     onBack = { navController.popBackStack() },
                     onCreateProductAndSavePurchase = { prod, dateEpochDay, costPaise, unit, supplier, invoice, notes ->
-                        viewModel.createProductAndAddPurchase(
-                            product = prod,
-                            purchaseDateEpochDay = dateEpochDay,
-                            costPaise = costPaise,
-                            unit = unit,
-                            supplierName = supplier,
-                            invoiceRef = invoice,
-                            notes = notes,
-                            onSaved = { navController.popBackStack() }
-                        )
+                        if (BusinessEditionProvider.bridge.isBusinessAvailable) {
+                            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                val res = BusinessEditionProvider.bridge.createProductAndPurchaseOnline(
+                                    context, prod, dateEpochDay, costPaise, unit, supplier, invoice, notes
+                                )
+                                res.onSuccess {
+                                    viewModel.notifyMessage("Saved to Business server. Tap Refresh to sync.")
+                                    scope.launch(kotlinx.coroutines.Dispatchers.Main) { navController.popBackStack() }
+                                }.onFailure { err ->
+                                    viewModel.notifyMessage("Business write rejected: ${err.message}")
+                                }
+                            }
+                        } else {
+                            viewModel.createProductAndAddPurchase(
+                                product = prod,
+                                purchaseDateEpochDay = dateEpochDay,
+                                costPaise = costPaise,
+                                unit = unit,
+                                supplierName = supplier,
+                                invoiceRef = invoice,
+                                notes = notes,
+                                onSaved = { navController.popBackStack() }
+                            )
+                        }
                     },
                     onSavePurchase = { productId, dateEpochDay, costPaise, unit, supplier, invoice, notes ->
-                        viewModel.addPurchase(
-                            productId = productId,
-                            purchaseDateEpochDay = dateEpochDay,
-                            costPaise = costPaise,
-                            unit = unit,
-                            supplierName = supplier,
-                            invoiceRef = invoice,
-                            notes = notes,
-                            onSaved = { navController.popBackStack() }
-                        )
+                        if (BusinessEditionProvider.bridge.isBusinessAvailable) {
+                            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                val res = BusinessEditionProvider.bridge.submitPurchaseOnline(
+                                    context, productId, dateEpochDay, costPaise, unit, supplier, invoice, notes
+                                )
+                                res.onSuccess {
+                                    viewModel.notifyMessage("Saved to Business server. Tap Refresh to sync.")
+                                    scope.launch(kotlinx.coroutines.Dispatchers.Main) { navController.popBackStack() }
+                                }.onFailure { err ->
+                                    viewModel.notifyMessage("Business write rejected: ${err.message}")
+                                }
+                            }
+                        } else {
+                            viewModel.addPurchase(
+                                productId = productId,
+                                purchaseDateEpochDay = dateEpochDay,
+                                costPaise = costPaise,
+                                unit = unit,
+                                supplierName = supplier,
+                                invoiceRef = invoice,
+                                notes = notes,
+                                onSaved = { navController.popBackStack() }
+                            )
+                        }
                     }
                 )
             }
