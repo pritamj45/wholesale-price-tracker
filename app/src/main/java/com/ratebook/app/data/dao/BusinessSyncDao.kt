@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Update
 import com.ratebook.app.data.entities.BusinessSyncStateEntity
 import com.ratebook.app.data.entities.ProductEntity
 import com.ratebook.app.data.entities.PurchaseInvalidationEntity
@@ -14,8 +15,12 @@ interface BusinessSyncDao {
     @Query("SELECT * FROM products WHERE uuid = :uuid LIMIT 1")
     fun findProductByUuid(uuid: String): ProductEntity?
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    fun upsertProduct(product: ProductEntity): Long
+    // P0.1: Never use OnConflictStrategy.REPLACE on ProductEntity (REPLACE deletes parent row and triggers ON DELETE CASCADE on purchases!)
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    fun insertProductIfAbsent(product: ProductEntity): Long
+
+    @Update
+    fun updateProduct(product: ProductEntity)
 
     @Query("UPDATE products SET isArchived = 1, recordVersion = :recordVersion, updatedAtMillis = :updatedAt WHERE uuid = :uuid")
     fun archiveProductByUuid(uuid: String, recordVersion: Int, updatedAt: Long)
@@ -23,6 +28,7 @@ interface BusinessSyncDao {
     @Query("SELECT * FROM purchase_records WHERE uuid = :uuid LIMIT 1")
     fun findPurchaseByUuid(uuid: String): PurchaseRecordEntity?
 
+    // P0.2: Backed by unique index on purchase_records(uuid)
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     fun insertPurchaseIfAbsent(purchase: PurchaseRecordEntity): Long
 

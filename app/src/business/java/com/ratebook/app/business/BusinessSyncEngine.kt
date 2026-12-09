@@ -7,6 +7,7 @@ import com.ratebook.app.data.entities.PurchaseInvalidationEntity
 import com.ratebook.app.data.entities.PurchaseRecordEntity
 import com.ratebook.app.domain.models.PurchaseUnit
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
@@ -20,9 +21,11 @@ data class RefreshOutcome(
 )
 
 /**
- * Manual "Refresh Data & Permissions" engine (DEF-01 Remediated).
- * Applies full snapshots or incremental change_log entries atomically inside Room transactions,
- * preserves Basic (isBusinessSynced = false) records untouched, and sends /sync/ack only after commit.
+ * Manual "Refresh Data & Permissions" engine (P0.1, P0.2, P1.1, P1.2 Remediated).
+ * - Safe product update (UPDATE in-place, never REPLACE/CASCADE delete)
+ * - Unique UUID enforcement on products & purchases
+ * - Multi-chunk snapshot retrieval (chunk_offset / chunk_limit)
+ * - Durable pending-ACK persistence & automatic retry on next connection
  */
 class BusinessSyncEngine(
     private val database: RateBookDatabase
@@ -40,6 +43,19 @@ class BusinessSyncEngine(
     ): RefreshOutcome {
         val base = serverUrl.trimEnd('/')
         val client = PinnedLanHttpClient.create(base, spkiPinHex, nextPinHex)
+
+        // P1.2: Retry any unacknowledged prior commit before advancing
+        val existingState = syncDao.getSyncState()
+        if (existingState?.pendingAckVersion != null) {
+            sendAckAndClearPending(
+                client = client,
+                baseUrl = base,
+                accessToken = accessToken,
+                version = existingState.pendingAckVersion,
+                snapshotId = existingState.pendingAckSnapshotId,
+                checksum = existingState.pendingAckChecksum
+            )
+        }
 
         val manifestReq = Request.Builder()
             .url("$base/api/v1/sync/manifest")
@@ -62,7 +78,7 @@ class BusinessSyncEngine(
         val resyncRequired = manifest.getBoolean("resync_required")
         val currentVersion = manifest.getLong("current_dataset_version")
         if (!resyncRequired && localLastSyncedVersion >= currentVersion) {
-            updateSyncMetadata(localLastSyncedVersion, role, nextPinFromServer)
+            updateSyncMetadata(localLastSyncedVersion, role, nextPinFromServer, null, null, null)
             return RefreshOutcome(localLastSyncedVersion, role, false, "PERMISSIONS_ONLY")
         }
 
@@ -72,42 +88,71 @@ class BusinessSyncEngine(
         val mode: String
 
         if (resyncRequired || localLastSyncedVersion == 0L) {
-            val snapReq = Request.Builder()
-                .url("$base/api/v1/sync/snapshot")
-                .header("Authorization", "Bearer $accessToken")
-                .get()
-                .build()
-            val snap = client.newCall(snapReq).execute().use { resp ->
-                if (!resp.isSuccessful) throw IllegalStateException("Snapshot failed (${resp.code})")
-                JSONObject(resp.body!!.string())
+            // P1.1: Multi-chunk snapshot retrieval
+            val chunkLimit = 2000
+            var chunkOffset = 0
+            val allProducts = mutableListOf<JSONObject>()
+            val allPurchases = mutableListOf<JSONObject>()
+            val allInvalidations = mutableListOf<JSONObject>()
+            var snapId: String? = null
+            var snapChecksum: String? = null
+            var snapVersion: Long? = null
+
+            while (true) {
+                val snapReq = Request.Builder()
+                    .url("$base/api/v1/sync/snapshot?chunk_offset=$chunkOffset&chunk_limit=$chunkLimit")
+                    .header("Authorization", "Bearer $accessToken")
+                    .get()
+                    .build()
+                val snap = client.newCall(snapReq).execute().use { resp ->
+                    if (!resp.isSuccessful) throw IllegalStateException("Snapshot chunk failed (${resp.code})")
+                    JSONObject(resp.body!!.string())
+                }
+                val chunkVersion = snap.getLong("dataset_version")
+                if (snapVersion != null && snapVersion != chunkVersion) {
+                    throw IllegalStateException("Snapshot version shifted mid-download; aborting")
+                }
+                snapVersion = chunkVersion
+                snapId = snap.getString("snapshot_id")
+                snapChecksum = snap.getString("checksum_sha256")
+
+                val pArr = snap.getJSONArray("products")
+                for (i in 0 until pArr.length()) allProducts.add(pArr.getJSONObject(i))
+                val purArr = snap.getJSONArray("purchases")
+                for (i in 0 until purArr.length()) allPurchases.add(purArr.getJSONObject(i))
+                if (chunkOffset == 0) {
+                    val invArr = snap.getJSONArray("invalidations")
+                    for (i in 0 until invArr.length()) allInvalidations.add(invArr.getJSONObject(i))
+                }
+
+                if (!snap.getBoolean("has_more")) {
+                    if (!snap.getBoolean("completed")) {
+                        throw IllegalStateException("Final snapshot chunk not marked completed")
+                    }
+                    break
+                }
+                chunkOffset += chunkLimit
             }
-            if (!snap.getBoolean("completed")) {
-                throw IllegalStateException("Incomplete snapshot received; aborting before Room commit")
-            }
-            snapshotId = snap.getString("snapshot_id")
-            checksum = snap.getString("checksum_sha256")
-            targetVersion = snap.getLong("dataset_version")
+
+            snapshotId = snapId
+            checksum = snapChecksum
+            targetVersion = snapVersion!!
             mode = "FULL_SNAPSHOT"
 
             database.runInTransaction {
-                // Replace only Business-synced rows; Basic local rows (isBusinessSynced = 0) stay untouched
                 syncDao.clearBusinessSyncedInvalidations()
                 syncDao.clearBusinessSyncedPurchases()
                 syncDao.clearBusinessSyncedProducts()
 
                 val productLocalIds = mutableMapOf<String, Long>()
-                val productsArr = snap.getJSONArray("products")
-                for (i in 0 until productsArr.length()) {
-                    val p = productsArr.getJSONObject(i)
+                for (p in allProducts) {
                     val pUuid = p.getString("id")
-                    val localId = syncDao.upsertProduct(productFromJson(p, existingLocalId = 0L))
+                    val localId = safeUpsertProduct(p)
                     productLocalIds[pUuid] = localId
                 }
 
                 val purchaseLocalIds = mutableMapOf<String, Long>()
-                val purchasesArr = snap.getJSONArray("purchases")
-                for (i in 0 until purchasesArr.length()) {
-                    val pr = purchasesArr.getJSONObject(i)
+                for (pr in allPurchases) {
                     val prodLocalId = productLocalIds[pr.getString("product_id")] ?: continue
                     val localPurchaseId = syncDao.insertPurchaseIfAbsent(purchaseFromJson(pr, prodLocalId))
                     if (localPurchaseId > 0L) {
@@ -115,9 +160,7 @@ class BusinessSyncEngine(
                     }
                 }
 
-                val invArr = snap.getJSONArray("invalidations")
-                for (i in 0 until invArr.length()) {
-                    val inv = invArr.getJSONObject(i)
+                for (inv in allInvalidations) {
                     val pUuid = inv.getString("purchase_record_id")
                     val localPurchaseId = purchaseLocalIds[pUuid] ?: syncDao.findPurchaseByUuid(pUuid)?.id ?: continue
                     val reason = inv.getString("reason")
@@ -133,7 +176,8 @@ class BusinessSyncEngine(
                     syncDao.markPurchaseInvalidatedMirror(pUuid, reason, System.currentTimeMillis())
                 }
 
-                updateSyncMetadata(targetVersion, role, nextPinFromServer)
+                // P1.2: Persist pending ACK atomically with Room commit
+                updateSyncMetadata(targetVersion, role, nextPinFromServer, targetVersion, snapshotId, checksum)
             }
         } else {
             val chReq = Request.Builder()
@@ -153,27 +197,53 @@ class BusinessSyncEngine(
             val changes = ch.getJSONArray("changes")
             database.runInTransaction {
                 applyIncrementalChanges(changes)
-                updateSyncMetadata(targetVersion, role, nextPinFromServer)
+                updateSyncMetadata(targetVersion, role, nextPinFromServer, targetVersion, null, null)
             }
         }
 
-        // Send sync ack ONLY after Room transaction commits
+        // Send ACK and clear pendingAck* only on server 200 OK
+        sendAckAndClearPending(client, base, accessToken, targetVersion, snapshotId, checksum)
+        return RefreshOutcome(targetVersion, role, false, mode)
+    }
+
+    private fun sendAckAndClearPending(
+        client: OkHttpClient,
+        baseUrl: String,
+        accessToken: String,
+        version: Long,
+        snapshotId: String?,
+        checksum: String?
+    ) {
         val ackPayload = JSONObject().apply {
-            put("dataset_version", targetVersion)
+            put("dataset_version", version)
             if (snapshotId != null) put("snapshot_id", snapshotId)
             if (checksum != null) put("checksum_sha256", checksum)
         }.toString().toRequestBody(jsonMedia)
 
         val ackReq = Request.Builder()
-            .url("$base/api/v1/sync/ack")
+            .url("$baseUrl/api/v1/sync/ack")
             .header("Authorization", "Bearer $accessToken")
             .post(ackPayload)
             .build()
         client.newCall(ackReq).execute().use { resp ->
             if (!resp.isSuccessful) throw IllegalStateException("Sync ack failed (${resp.code})")
         }
+        val state = syncDao.getSyncState() ?: BusinessSyncStateEntity()
+        syncDao.saveSyncState(
+            state.copy(pendingAckVersion = null, pendingAckSnapshotId = null, pendingAckChecksum = null)
+        )
+    }
 
-        return RefreshOutcome(targetVersion, role, false, mode)
+    private fun safeUpsertProduct(p: JSONObject): Long {
+        val uuid = p.getString("id")
+        val existing = syncDao.findProductByUuid(uuid)
+        return if (existing != null) {
+            syncDao.updateProduct(productFromJson(p, existing.id))
+            existing.id
+        } else {
+            val inserted = syncDao.insertProductIfAbsent(productFromJson(p, 0L))
+            if (inserted > 0L) inserted else syncDao.findProductByUuid(uuid)!!.id
+        }
     }
 
     private fun applyIncrementalChanges(changes: JSONArray) {
@@ -186,11 +256,10 @@ class BusinessSyncEngine(
             when (entityType) {
                 "PRODUCT" -> {
                     val uuid = item.getString("entity_id")
-                    val existing = syncDao.findProductByUuid(uuid)
                     if (op == "ARCHIVE") {
                         syncDao.archiveProductByUuid(uuid, payload.optInt("record_version", 1), System.currentTimeMillis())
                     } else {
-                        syncDao.upsertProduct(productFromJson(payload, existing?.id ?: 0L))
+                        safeUpsertProduct(payload)
                     }
                 }
                 "PURCHASE" -> {
@@ -216,13 +285,23 @@ class BusinessSyncEngine(
         }
     }
 
-    private fun updateSyncMetadata(version: Long, role: String, nextPin: String?) {
+    private fun updateSyncMetadata(
+        version: Long,
+        role: String,
+        nextPin: String?,
+        pendingAckVersion: Long?,
+        pendingAckSnapshotId: String?,
+        pendingAckChecksum: String?
+    ) {
         val current = syncDao.getSyncState() ?: BusinessSyncStateEntity()
         syncDao.saveSyncState(
             current.copy(
                 lastSyncedVersion = version,
                 currentRole = role,
-                nextSpkiPinSha256 = nextPin ?: current.nextSpkiPinSha256
+                nextSpkiPinSha256 = nextPin ?: current.nextSpkiPinSha256,
+                pendingAckVersion = pendingAckVersion,
+                pendingAckSnapshotId = pendingAckSnapshotId,
+                pendingAckChecksum = pendingAckChecksum
             )
         )
     }

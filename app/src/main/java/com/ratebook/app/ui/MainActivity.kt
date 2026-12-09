@@ -15,6 +15,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Sync
+import com.ratebook.app.business.BusinessEditionProvider
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
@@ -79,6 +81,7 @@ private object Routes {
     const val PLANS = "plans"
     const val ABOUT = "about"
     const val WELCOME = "welcome"
+    const val BUSINESS = "business"
 }
 
 @Composable
@@ -304,6 +307,18 @@ private fun RateBookRoot(
                         icon = { Icon(Icons.Default.Settings, contentDescription = null) },
                         label = { Text("Settings") }
                     )
+                    if (BusinessEditionProvider.bridge.isBusinessAvailable) {
+                        NavigationBarItem(
+                            selected = currentRoute == Routes.BUSINESS,
+                            onClick = {
+                                navController.navigate(Routes.BUSINESS) {
+                                    popUpTo(Routes.SEARCH)
+                                }
+                            },
+                            icon = { Icon(Icons.Default.Sync, contentDescription = null) },
+                            label = { Text("Business") }
+                        )
+                    }
                 }
             }
         }
@@ -347,6 +362,12 @@ private fun RateBookRoot(
                     onProductClick = { productId ->
                         navController.navigate("history/$productId")
                     }
+                )
+            }
+
+            composable(Routes.BUSINESS) {
+                BusinessEditionProvider.bridge.BusinessTabContent(
+                    onStatusMessage = viewModel::notifyMessage
                 )
             }
 

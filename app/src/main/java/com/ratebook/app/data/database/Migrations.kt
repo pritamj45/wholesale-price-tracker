@@ -15,13 +15,13 @@ val MIGRATION_1_2 = object : Migration(1, 2) {
         db.execSQL("ALTER TABLE products ADD COLUMN updatedByDisplay TEXT NOT NULL DEFAULT ''")
         db.execSQL("ALTER TABLE products ADD COLUMN sourcePlatform TEXT NOT NULL DEFAULT 'ANDROID'")
         db.execSQL("ALTER TABLE products ADD COLUMN isBusinessSynced INTEGER NOT NULL DEFAULT 0")
-        db.execSQL("CREATE INDEX IF NOT EXISTS index_products_uuid ON products(uuid)")
+        db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_products_uuid ON products(uuid)")
 
         db.execSQL("ALTER TABLE purchase_records ADD COLUMN uuid TEXT")
         db.execSQL("ALTER TABLE purchase_records ADD COLUMN createdByDisplay TEXT NOT NULL DEFAULT ''")
         db.execSQL("ALTER TABLE purchase_records ADD COLUMN sourcePlatform TEXT NOT NULL DEFAULT 'ANDROID'")
         db.execSQL("ALTER TABLE purchase_records ADD COLUMN isBusinessSynced INTEGER NOT NULL DEFAULT 0")
-        db.execSQL("CREATE INDEX IF NOT EXISTS index_purchase_records_uuid ON purchase_records(uuid)")
+        db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_purchase_records_uuid ON purchase_records(uuid)")
 
         // Backfill deterministic UUIDv4-formatted identifiers for existing Basic records
         val uuidExpr = "lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)),2) || '-' || hex(randomblob(2)) || '-' || hex(randomblob(6)))"
@@ -57,7 +57,10 @@ val MIGRATION_1_2 = object : Migration(1, 2) {
                 nextSpkiPinSha256 TEXT,
                 lastSyncedVersion INTEGER NOT NULL DEFAULT 0,
                 currentRole TEXT NOT NULL DEFAULT 'VIEW_ONLY',
-                requiresRepairing INTEGER NOT NULL DEFAULT 0
+                requiresRepairing INTEGER NOT NULL DEFAULT 0,
+                pendingAckVersion INTEGER,
+                pendingAckSnapshotId TEXT,
+                pendingAckChecksum TEXT
             )
             """.trimIndent()
         )

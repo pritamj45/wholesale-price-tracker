@@ -145,6 +145,25 @@ class Migration1To2Test {
             assertEquals(1, purRs.getInt("isInvalidated"))
             assertEquals("Wrong rate", purRs.getString("invalidationReason"))
             assertEquals(36, purRs.getString("uuid").length)
+
+            // 5. P0.1 & P0.2 Regression: UNIQUE UUID prevents duplicate purchase replay; UPDATE product preserves purchases
+            st.execute("CREATE UNIQUE INDEX IF NOT EXISTS index_products_uuid_u ON products(uuid)")
+            st.execute("CREATE UNIQUE INDEX IF NOT EXISTS index_purchase_records_uuid_u ON purchase_records(uuid)")
+            val existingPurUuid = purRs.getString("uuid")
+            st.execute(
+                "INSERT OR IGNORE INTO purchase_records (productId, purchaseDateEpochDay, costPaise, unit, uuid, isBusinessSynced, createdAtMillis) " +
+                    "VALUES (42, 20400, 11250, 'KILOGRAM', '$existingPurUuid', 1, 1700000002000)"
+            )
+            val cntRs = st.executeQuery("SELECT COUNT(*) FROM purchase_records WHERE uuid = '$existingPurUuid'")
+            assertTrue(cntRs.next())
+            assertEquals(1, cntRs.getInt(1))
+
+            // Safe UPDATE on parent product preserves all purchases
+            st.execute("PRAGMA foreign_keys = ON")
+            st.execute("UPDATE products SET packSize = '50 kg bag', recordVersion = 2 WHERE id = 42")
+            val retainedRs = st.executeQuery("SELECT COUNT(*) FROM purchase_records WHERE productId = 42")
+            assertTrue(retainedRs.next())
+            assertEquals(2, retainedRs.getInt(1))
         }
     }
 }

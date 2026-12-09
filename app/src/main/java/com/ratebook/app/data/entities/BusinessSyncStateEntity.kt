@@ -15,5 +15,8 @@ data class BusinessSyncStateEntity(
     val nextSpkiPinSha256: String? = null,
     val lastSyncedVersion: Long = 0L,
     val currentRole: String = "VIEW_ONLY",
-    val requiresRepairing: Boolean = false
+    val requiresRepairing: Boolean = false,
+    val pendingAckVersion: Long? = null,
+    val pendingAckSnapshotId: String? = null,
+    val pendingAckChecksum: String? = null
 )

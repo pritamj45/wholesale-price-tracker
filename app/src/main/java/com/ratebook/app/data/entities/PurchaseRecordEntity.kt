@@ -20,7 +20,7 @@ import com.ratebook.app.domain.models.PurchaseUnit
     indices = [
         Index(value = ["productId", "isInvalidated", "purchaseDateEpochDay", "createdAtMillis"]),
         Index(value = ["isDemo"]),
-        Index(value = ["uuid"])
+        Index(value = ["uuid"], unique = true)
     ]
 )
 data class PurchaseRecordEntity(
