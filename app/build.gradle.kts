@@ -136,7 +136,7 @@ dependencies {
     implementation("androidx.room:room-ktx:$roomVersion")
 
     // Business edition LAN HTTPS + SPKI pinning (unused in Basic offline mode)
-    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    "businessImplementation"("com.squareup.okhttp3:okhttp:4.12.0")
     ksp("androidx.room:room-compiler:$roomVersion")
 
     // Optional Biometric / Device Credential App Lock
@@ -148,7 +148,7 @@ dependencies {
     testImplementation("org.xerial:sqlite-jdbc:3.46.1.3")
     testImplementation("org.robolectric:robolectric:4.13")
     testImplementation("androidx.test:core:1.6.1")
-    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
+    "testBusinessImplementation"("com.squareup.okhttp3:mockwebserver:4.12.0")
     androidTestImplementation("androidx.room:room-testing:$roomVersion")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
     androidTestImplementation("androidx.test:runner:1.6.2")
