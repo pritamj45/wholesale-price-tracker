@@ -332,4 +332,88 @@ class BusinessSyncAndRecoveryRobolectricTest {
             context.deleteDatabase(dbName)
         }
     }
+
+    @Test
+    fun lateDuplicateResponseDoesNotClearNewerPurchaseReservation() {
+        val context: Context = ApplicationProvider.getApplicationContext()
+        val dbName = "ratebook-late-clear-test.db"
+        context.deleteDatabase(dbName)
+        val db = Room.databaseBuilder(context, RateBookDatabase::class.java, dbName)
+            .allowMainThreadQueries()
+            .build()
+        val server = MockWebServer()
+        server.start()
+        val executor = Executors.newFixedThreadPool(2)
+        try {
+            val baseUrl = server.url("/").toString().trimEnd('/')
+            val dummyPinHex = "0".repeat(64)
+            val engine = BusinessSyncEngine(db)
+
+            // Queue:
+            // 1) A1 returns 201 after 150ms (long enough for A2 to overlap and reuse keyA), then clears keyA.
+            // 2) A2 (delayed duplicate of A) returns 201 after 800ms (after C has reserved keyC).
+            // 3) C disconnects after request, leaving C's keyC reserved in Room.
+            // 4) C retry returns 201 and clears C's keyC.
+            server.enqueue(MockResponse().setResponseCode(201).setBodyDelay(150, TimeUnit.MILLISECONDS).setBody("""{"id":"pur-a1"}"""))
+            server.enqueue(MockResponse().setResponseCode(201).setBodyDelay(800, TimeUnit.MILLISECONDS).setBody("""{"id":"pur-a2"}"""))
+            server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
+            server.enqueue(MockResponse().setResponseCode(201).setBody("""{"id":"pur-c1"}"""))
+
+            // Start A1 and A2 with the exact same purchase payload so both acquire keyA
+            val bothAcquiredGate = CountDownLatch(2)
+            val fA1 = executor.submit<String> {
+                val res = engine.createPurchaseOnline(baseUrl, dummyPinHex, null, "tok-1", "p-1", 20401L, 9100L, PurchaseUnit.KILOGRAM, "SA", "IA", "")
+                bothAcquiredGate.countDown()
+                res.getString("id")
+            }
+            // Brief stagger so A1 acquires keyA first while A1's 150ms HTTP call is still in-flight, then A2 reuses keyA
+            Thread.sleep(30)
+            val fA2 = executor.submit<String> {
+                val res = engine.createPurchaseOnline(baseUrl, dummyPinHex, null, "tok-1", "p-1", 20401L, 9100L, PurchaseUnit.KILOGRAM, "SA", "IA", "")
+                bothAcquiredGate.countDown()
+                res.getString("id")
+            }
+
+            // Wait for A1 to complete & clear keyA (while A2 is still waiting on its 500ms delayed 201)
+            assertEquals("pur-a1", fA1.get(5, TimeUnit.SECONDS))
+
+            // Now submit a different purchase C; C fails with transport disconnect, reserving keyC
+            var cFailed = false
+            try {
+                engine.createPurchaseOnline(baseUrl, dummyPinHex, null, "tok-1", "p-1", 20402L, 9999L, PurchaseUnit.KILOGRAM, "SC", "IC", "")
+            } catch (_: Exception) {
+                cFailed = true
+            }
+            assertTrue("Expected purchase C initial attempt to fail with disconnect", cFailed)
+            val keyC = db.businessSyncDao().getSyncState()?.pendingOpKey
+            assertNotNull("Purchase C must have reserved keyC", keyC)
+
+            // Wait for delayed duplicate A2 to finish 201 OK
+            assertEquals("pur-a2", fA2.get(5, TimeUnit.SECONDS))
+
+            // Critical assertion: A2's late completion MUST NOT clear C's keyC reservation
+            assertEquals(keyC, db.businessSyncDao().getSyncState()?.pendingOpKey)
+
+            // Retrying C still uses keyC and clears it upon 201
+            assertEquals("pur-c1", engine.createPurchaseOnline(baseUrl, dummyPinHex, null, "tok-1", "p-1", 20402L, 9999L, PurchaseUnit.KILOGRAM, "SC", "IC", "").getString("id"))
+            assertNull(db.businessSyncDao().getSyncState()?.pendingOpKey)
+
+            val cKeys = mutableListOf<String>()
+            repeat(server.requestCount) {
+                val req = server.takeRequest()
+                val body = JSONObject(req.body.readUtf8())
+                if (body.optString("invoice_ref") == "IC") {
+                    cKeys.add(body.getString("idempotency_key"))
+                }
+            }
+            assertEquals(2, cKeys.size)
+            assertEquals(keyC, cKeys[0])
+            assertEquals(keyC, cKeys[1])
+        } finally {
+            executor.shutdownNow()
+            runCatching { server.shutdown() }
+            db.close()
+            context.deleteDatabase(dbName)
+        }
+    }
 }

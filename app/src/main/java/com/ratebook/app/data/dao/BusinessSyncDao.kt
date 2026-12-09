@@ -69,6 +69,10 @@ interface BusinessSyncDao {
     )
     fun tryClaimPendingOpKey(newKey: String, payloadHash: String): Int
 
-    @Query("UPDATE business_sync_state SET pendingOpKey = NULL, pendingOpPayloadHash = NULL WHERE id = 1")
-    fun clearPendingOpKey()
+    @Query(
+        "UPDATE business_sync_state " +
+            "SET pendingOpKey = NULL, pendingOpPayloadHash = NULL " +
+            "WHERE id = 1 AND pendingOpKey = :expectedKey AND pendingOpPayloadHash = :expectedPayloadHash"
+    )
+    fun clearPendingOpKey(expectedKey: String, expectedPayloadHash: String): Int
 }

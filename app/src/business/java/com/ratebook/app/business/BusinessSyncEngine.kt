@@ -380,7 +380,8 @@ class BusinessSyncEngine(
             put("invoice_ref", invoiceRef.trim())
             put("notes", notes.trim())
         }
-        val idempotencyKey = acquireDurableOpKey(computeCanonicalJsonSha256(payloadObj))
+        val payloadHash = computeCanonicalJsonSha256(payloadObj)
+        val idempotencyKey = acquireDurableOpKey(payloadHash)
         val body = payloadObj.apply { put("idempotency_key", idempotencyKey) }.toString().toRequestBody(jsonMedia)
         val req = Request.Builder()
             .url("$base/api/v1/purchases")
@@ -392,11 +393,11 @@ class BusinessSyncEngine(
                 val rawBody = resp.body?.string()
                     ?: throw IllegalStateException("Empty response body on purchase write (${resp.code})")
                 val parsed = JSONObject(rawBody)
-                syncDao.clearPendingOpKey()
+                syncDao.clearPendingOpKey(idempotencyKey, payloadHash)
                 return parsed
             }
             if (resp.code in 400..499 && resp.code != 408 && resp.code != 429) {
-                syncDao.clearPendingOpKey()
+                syncDao.clearPendingOpKey(idempotencyKey, payloadHash)
             }
             throw IllegalStateException("Server rejected purchase write (${resp.code})")
         }
@@ -437,7 +438,8 @@ class BusinessSyncEngine(
             put("invoice_ref", invoiceRef.trim())
             put("notes", notes.trim())
         }
-        val idempotencyKey = acquireDurableOpKey(computeCanonicalJsonSha256(payloadObj))
+        val payloadHash = computeCanonicalJsonSha256(payloadObj)
+        val idempotencyKey = acquireDurableOpKey(payloadHash)
         val body = payloadObj.apply { put("idempotency_key", idempotencyKey) }.toString().toRequestBody(jsonMedia)
         val req = Request.Builder()
             .url("$base/api/v1/products-with-purchase")
@@ -449,11 +451,11 @@ class BusinessSyncEngine(
                 val rawBody = resp.body?.string()
                     ?: throw IllegalStateException("Empty response body on combined write (${resp.code})")
                 val parsed = JSONObject(rawBody)
-                syncDao.clearPendingOpKey()
+                syncDao.clearPendingOpKey(idempotencyKey, payloadHash)
                 return parsed
             }
             if (resp.code in 400..499 && resp.code != 408 && resp.code != 429) {
-                syncDao.clearPendingOpKey()
+                syncDao.clearPendingOpKey(idempotencyKey, payloadHash)
             }
             throw IllegalStateException("Server rejected combined write (${resp.code})")
         }
