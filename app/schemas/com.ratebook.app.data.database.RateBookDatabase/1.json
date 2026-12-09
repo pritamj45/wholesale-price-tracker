@@ -1,0 +1,70 @@
+{
+  "formatVersion": 1,
+  "database": {
+    "version": 1,
+    "identityHash": "ratebook_v1_schema",
+    "entities": [
+      {
+        "tableName": "products",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `name` TEXT NOT NULL, `brandOrGrade` TEXT NOT NULL, `packSize` TEXT NOT NULL, `defaultUnit` TEXT NOT NULL, `aliases` TEXT NOT NULL, `isArchived` INTEGER NOT NULL, `isDemo` INTEGER NOT NULL, `createdAtMillis` INTEGER NOT NULL, `updatedAtMillis` INTEGER NOT NULL)",
+        "fields": [
+          { "fieldPath": "id", "columnName": "id", "affinity": "INTEGER", "notNull": true },
+          { "fieldPath": "name", "columnName": "name", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "brandOrGrade", "columnName": "brandOrGrade", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "packSize", "columnName": "packSize", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "defaultUnit", "columnName": "defaultUnit", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "aliases", "columnName": "aliases", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "isArchived", "columnName": "isArchived", "affinity": "INTEGER", "notNull": true },
+          { "fieldPath": "isDemo", "columnName": "isDemo", "affinity": "INTEGER", "notNull": true },
+          { "fieldPath": "createdAtMillis", "columnName": "createdAtMillis", "affinity": "INTEGER", "notNull": true },
+          { "fieldPath": "updatedAtMillis", "columnName": "updatedAtMillis", "affinity": "INTEGER", "notNull": true }
+        ],
+        "primaryKey": { "autoGenerate": true, "columnNames": ["id"] },
+        "indices": [
+          { "name": "index_products_name", "unique": false, "columnNames": ["name"], "orders": [], "createSql": "CREATE INDEX IF NOT EXISTS `index_products_name` ON `${TABLE_NAME}` (`name`)" },
+          { "name": "index_products_isArchived_name", "unique": false, "columnNames": ["isArchived", "name"], "orders": [], "createSql": "CREATE INDEX IF NOT EXISTS `index_products_isArchived_name` ON `${TABLE_NAME}` (`isArchived`, `name`)" },
+          { "name": "index_products_isDemo", "unique": false, "columnNames": ["isDemo"], "orders": [], "createSql": "CREATE INDEX IF NOT EXISTS `index_products_isDemo` ON `${TABLE_NAME}` (`isDemo`)" }
+        ],
+        "foreignKeys": []
+      },
+      {
+        "tableName": "purchase_records",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `productId` INTEGER NOT NULL, `purchaseDateEpochDay` INTEGER NOT NULL, `costPaise` INTEGER NOT NULL, `unit` TEXT NOT NULL, `supplierName` TEXT NOT NULL, `invoiceRef` TEXT NOT NULL, `notes` TEXT NOT NULL, `isInvalidated` INTEGER NOT NULL, `invalidationReason` TEXT NOT NULL, `invalidatedAtMillis` INTEGER, `isDemo` INTEGER NOT NULL, `createdAtMillis` INTEGER NOT NULL, FOREIGN KEY(`productId`) REFERENCES `products`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "fields": [
+          { "fieldPath": "id", "columnName": "id", "affinity": "INTEGER", "notNull": true },
+          { "fieldPath": "productId", "columnName": "productId", "affinity": "INTEGER", "notNull": true },
+          { "fieldPath": "purchaseDateEpochDay", "columnName": "purchaseDateEpochDay", "affinity": "INTEGER", "notNull": true },
+          { "fieldPath": "costPaise", "columnName": "costPaise", "affinity": "INTEGER", "notNull": true },
+          { "fieldPath": "unit", "columnName": "unit", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "supplierName", "columnName": "supplierName", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "invoiceRef", "columnName": "invoiceRef", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "notes", "columnName": "notes", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "isInvalidated", "columnName": "isInvalidated", "affinity": "INTEGER", "notNull": true },
+          { "fieldPath": "invalidationReason", "columnName": "invalidationReason", "affinity": "TEXT", "notNull": true },
+          { "fieldPath": "invalidatedAtMillis", "columnName": "invalidatedAtMillis", "affinity": "INTEGER", "notNull": false },
+          { "fieldPath": "isDemo", "columnName": "isDemo", "affinity": "INTEGER", "notNull": true },
+          { "fieldPath": "createdAtMillis", "columnName": "createdAtMillis", "affinity": "INTEGER", "notNull": true }
+        ],
+        "primaryKey": { "autoGenerate": true, "columnNames": ["id"] },
+        "indices": [
+          { "name": "index_purchase_records_productId_isInvalidated_purchaseDateEpochDay_createdAtMillis", "unique": false, "columnNames": ["productId", "isInvalidated", "purchaseDateEpochDay", "createdAtMillis"], "orders": [], "createSql": "CREATE INDEX IF NOT EXISTS `index_purchase_records_productId_isInvalidated_purchaseDateEpochDay_createdAtMillis` ON `${TABLE_NAME}` (`productId`, `isInvalidated`, `purchaseDateEpochDay`, `createdAtMillis`)" },
+          { "name": "index_purchase_records_isDemo", "unique": false, "columnNames": ["isDemo"], "orders": [], "createSql": "CREATE INDEX IF NOT EXISTS `index_purchase_records_isDemo` ON `${TABLE_NAME}` (`isDemo`)" }
+        ],
+        "foreignKeys": [
+          {
+            "table": "products",
+            "onDelete": "CASCADE",
+            "onUpdate": "NO ACTION",
+            "columns": ["productId"],
+            "referencedColumns": ["id"]
+          }
+        ]
+      }
+    ],
+    "views": [],
+    "setupQueries": [
+      "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'ratebook_v1_schema')"
+    ]
+  }
+}
