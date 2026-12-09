@@ -357,7 +357,20 @@ private fun RateBookRoot(
                     products = products,
                     showArchived = showArchived,
                     onToggleShowArchived = viewModel::toggleShowArchivedProducts,
-                    onSaveProduct = { prod -> viewModel.saveProduct(prod) },
+                    onSaveProduct = { prod ->
+                        if (BusinessEditionProvider.bridge.isBusinessModeActive(context)) {
+                            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                val res = BusinessEditionProvider.bridge.submitProductOnline(context, prod)
+                                res.onSuccess {
+                                    viewModel.notifyMessage("Saved to Business server. Tap Refresh to sync.")
+                                }.onFailure { err ->
+                                    viewModel.notifyMessage("Business write rejected: ${err.message}")
+                                }
+                            }
+                        } else {
+                            viewModel.saveProduct(prod)
+                        }
+                    },
                     onSetArchived = viewModel::setProductArchived,
                     onProductClick = { productId ->
                         navController.navigate("history/$productId")

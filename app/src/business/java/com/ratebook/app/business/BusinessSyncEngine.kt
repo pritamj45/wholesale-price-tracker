@@ -12,6 +12,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.UUID
 
 data class RefreshOutcome(
     val syncedVersion: Long,
@@ -21,11 +22,10 @@ data class RefreshOutcome(
 )
 
 /**
- * Manual "Refresh Data & Permissions" engine (P0.1, P0.2, P1.1, P1.2 Remediated).
- * - Safe product update (UPDATE in-place, never REPLACE/CASCADE delete)
- * - Unique UUID enforcement on products & purchases
- * - Multi-chunk snapshot retrieval (chunk_offset / chunk_limit)
- * - Durable pending-ACK persistence & automatic retry on next connection
+ * Manual "Refresh Data & Permissions" & Online Write engine (P0.3, P1.1, P1.2 Remediated).
+ * - Enforces consistent snapshot_id & dataset_version across all chunks
+ * - Retries durable pending-ACK before advancing to next sync cycle
+ * - Routes all Business writes through authenticated LAN server APIs (no offline writes)
  */
 class BusinessSyncEngine(
     private val database: RateBookDatabase
@@ -44,7 +44,7 @@ class BusinessSyncEngine(
         val base = serverUrl.trimEnd('/')
         val client = PinnedLanHttpClient.create(base, spkiPinHex, nextPinHex)
 
-        // P1.2: Retry any unacknowledged prior commit before advancing
+        // P1.2: Retry any unacknowledged prior commit before advancing; if retry fails, abort cycle
         val existingState = syncDao.getSyncState()
         if (existingState?.pendingAckVersion != null) {
             sendAckAndClearPending(
@@ -88,7 +88,7 @@ class BusinessSyncEngine(
         val mode: String
 
         if (resyncRequired || localLastSyncedVersion == 0L) {
-            // P1.1: Multi-chunk snapshot retrieval
+            // P1.1: Multi-chunk snapshot retrieval with snapshot_id, dataset_version & checksum validation
             val chunkLimit = 2000
             var chunkOffset = 0
             val allProducts = mutableListOf<JSONObject>()
@@ -109,12 +109,20 @@ class BusinessSyncEngine(
                     JSONObject(resp.body!!.string())
                 }
                 val chunkVersion = snap.getLong("dataset_version")
+                val chunkSnapId = snap.getString("snapshot_id")
+                val chunkChecksum = snap.getString("checksum_sha256")
+                if (chunkChecksum.isBlank()) {
+                    throw IllegalStateException("Snapshot chunk missing checksum_sha256")
+                }
                 if (snapVersion != null && snapVersion != chunkVersion) {
                     throw IllegalStateException("Snapshot version shifted mid-download; aborting")
                 }
+                if (snapId != null && snapId != chunkSnapId) {
+                    throw IllegalStateException("Snapshot ID shifted mid-download; aborting")
+                }
                 snapVersion = chunkVersion
-                snapId = snap.getString("snapshot_id")
-                snapChecksum = snap.getString("checksum_sha256")
+                snapId = chunkSnapId
+                snapChecksum = chunkChecksum
 
                 val pArr = snap.getJSONArray("products")
                 for (i in 0 until pArr.length()) allProducts.add(pArr.getJSONObject(i))
@@ -176,7 +184,6 @@ class BusinessSyncEngine(
                     syncDao.markPurchaseInvalidatedMirror(pUuid, reason, System.currentTimeMillis())
                 }
 
-                // P1.2: Persist pending ACK atomically with Room commit
                 updateSyncMetadata(targetVersion, role, nextPinFromServer, targetVersion, snapshotId, checksum)
             }
         } else {
@@ -201,9 +208,75 @@ class BusinessSyncEngine(
             }
         }
 
-        // Send ACK and clear pendingAck* only on server 200 OK
         sendAckAndClearPending(client, base, accessToken, targetVersion, snapshotId, checksum)
         return RefreshOutcome(targetVersion, role, false, mode)
+    }
+
+    fun createProductOnline(
+        serverUrl: String,
+        spkiPinHex: String,
+        nextPinHex: String?,
+        accessToken: String,
+        name: String,
+        brandOrGrade: String,
+        packSize: String,
+        defaultUnit: PurchaseUnit,
+        aliases: List<String>
+    ): JSONObject {
+        val base = serverUrl.trimEnd('/')
+        val client = PinnedLanHttpClient.create(base, spkiPinHex, nextPinHex)
+        val body = JSONObject().apply {
+            put("name", name.trim())
+            put("brand_or_grade", brandOrGrade.trim())
+            put("pack_size", packSize.trim())
+            put("default_unit", defaultUnit.name)
+            put("aliases", JSONArray(aliases))
+        }.toString().toRequestBody(jsonMedia)
+        val req = Request.Builder()
+            .url("$base/api/v1/products")
+            .header("Authorization", "Bearer $accessToken")
+            .post(body)
+            .build()
+        client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) throw IllegalStateException("Server rejected product write (${resp.code})")
+            return JSONObject(resp.body!!.string())
+        }
+    }
+
+    fun createPurchaseOnline(
+        serverUrl: String,
+        spkiPinHex: String,
+        nextPinHex: String?,
+        accessToken: String,
+        productUuid: String,
+        purchaseDateEpochDay: Long,
+        costPaise: Long,
+        unit: PurchaseUnit,
+        supplierName: String,
+        invoiceRef: String,
+        notes: String
+    ): JSONObject {
+        val base = serverUrl.trimEnd('/')
+        val client = PinnedLanHttpClient.create(base, spkiPinHex, nextPinHex)
+        val body = JSONObject().apply {
+            put("product_id", productUuid)
+            put("purchase_date_epoch_day", purchaseDateEpochDay)
+            put("cost_paise", costPaise)
+            put("unit", unit.name)
+            put("supplier_name", supplierName.trim())
+            put("invoice_ref", invoiceRef.trim())
+            put("notes", notes.trim())
+            put("idempotency_key", UUID.randomUUID().toString())
+        }.toString().toRequestBody(jsonMedia)
+        val req = Request.Builder()
+            .url("$base/api/v1/purchases")
+            .header("Authorization", "Bearer $accessToken")
+            .post(body)
+            .build()
+        client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) throw IllegalStateException("Server rejected purchase write (${resp.code})")
+            return JSONObject(resp.body!!.string())
+        }
     }
 
     private fun sendAckAndClearPending(

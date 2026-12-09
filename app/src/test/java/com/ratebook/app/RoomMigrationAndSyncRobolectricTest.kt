@@ -116,8 +116,16 @@ class RoomMigrationAndSyncRobolectricTest {
             val existing = syncDao.findProductByUuid(syncedProdUuid)!!
             syncDao.updateProduct(existing.copy(packSize = "50 kg bag", recordVersion = 2))
 
-            // Verify purchase & invalidation survived intact!
+            // Verify purchase AND invalidation row itself survived intact!
             assertNotNull(syncDao.findPurchaseByUuid(syncedPurUuid))
+            val invCursor = db.openHelper.readableDatabase.query(
+                "SELECT reason FROM purchase_invalidations WHERE purchaseUuid = ?",
+                arrayOf(syncedPurUuid)
+            )
+            invCursor.use {
+                assertEquals(true, it.moveToFirst())
+                assertEquals("Test invalidation", it.getString(0))
+            }
 
             // 4. P0.2 Regression: Duplicate purchase UUID replay ignored cleanly
             val dupInsert = syncDao.insertPurchaseIfAbsent(
