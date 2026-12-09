@@ -367,12 +367,11 @@ class BusinessSyncEngine(
         unit: PurchaseUnit,
         supplierName: String,
         invoiceRef: String,
-        notes: String,
-        idempotencyKey: String
+        notes: String
     ): JSONObject {
         val base = serverUrl.trimEnd('/')
         val client = PinnedLanHttpClient.create(base, spkiPinHex, nextPinHex)
-        val body = JSONObject().apply {
+        val payloadObj = JSONObject().apply {
             put("product_id", productUuid)
             put("purchase_date_epoch_day", purchaseDateEpochDay)
             put("cost_paise", costPaise)
@@ -380,16 +379,23 @@ class BusinessSyncEngine(
             put("supplier_name", supplierName.trim())
             put("invoice_ref", invoiceRef.trim())
             put("notes", notes.trim())
-            put("idempotency_key", idempotencyKey)
-        }.toString().toRequestBody(jsonMedia)
+        }
+        val idempotencyKey = acquireDurableOpKey(computeCanonicalJsonSha256(payloadObj))
+        val body = payloadObj.apply { put("idempotency_key", idempotencyKey) }.toString().toRequestBody(jsonMedia)
         val req = Request.Builder()
             .url("$base/api/v1/purchases")
             .header("Authorization", "Bearer $accessToken")
             .post(body)
             .build()
         client.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) throw IllegalStateException("Server rejected purchase write (${resp.code})")
-            return JSONObject(resp.body!!.string())
+            if (resp.isSuccessful) {
+                clearDurableOpKey()
+                return JSONObject(resp.body!!.string())
+            }
+            if (resp.code in 400..499 && resp.code != 408 && resp.code != 429) {
+                clearDurableOpKey()
+            }
+            throw IllegalStateException("Server rejected purchase write (${resp.code})")
         }
     }
 
@@ -408,8 +414,7 @@ class BusinessSyncEngine(
         unit: PurchaseUnit,
         supplierName: String,
         invoiceRef: String,
-        notes: String,
-        idempotencyKey: String
+        notes: String
     ): JSONObject {
         val base = serverUrl.trimEnd('/')
         val client = PinnedLanHttpClient.create(base, spkiPinHex, nextPinHex)
@@ -420,7 +425,7 @@ class BusinessSyncEngine(
             put("default_unit", defaultUnit.name)
             put("aliases", JSONArray(aliases))
         }
-        val body = JSONObject().apply {
+        val payloadObj = JSONObject().apply {
             put("product", productObj)
             put("purchase_date_epoch_day", purchaseDateEpochDay)
             put("cost_paise", costPaise)
@@ -428,17 +433,42 @@ class BusinessSyncEngine(
             put("supplier_name", supplierName.trim())
             put("invoice_ref", invoiceRef.trim())
             put("notes", notes.trim())
-            put("idempotency_key", idempotencyKey)
-        }.toString().toRequestBody(jsonMedia)
+        }
+        val idempotencyKey = acquireDurableOpKey(computeCanonicalJsonSha256(payloadObj))
+        val body = payloadObj.apply { put("idempotency_key", idempotencyKey) }.toString().toRequestBody(jsonMedia)
         val req = Request.Builder()
             .url("$base/api/v1/products-with-purchase")
             .header("Authorization", "Bearer $accessToken")
             .post(body)
             .build()
         client.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) throw IllegalStateException("Server rejected combined write (${resp.code})")
-            return JSONObject(resp.body!!.string())
+            if (resp.isSuccessful) {
+                clearDurableOpKey()
+                return JSONObject(resp.body!!.string())
+            }
+            if (resp.code in 400..499 && resp.code != 408 && resp.code != 429) {
+                clearDurableOpKey()
+            }
+            throw IllegalStateException("Server rejected combined write (${resp.code})")
         }
+    }
+
+    private fun acquireDurableOpKey(payloadHash: String): String {
+        val current = syncDao.getSyncState() ?: BusinessSyncStateEntity()
+        val existingKey = current.pendingOpKey
+        val existingHash = current.pendingOpPayloadHash
+        if (!existingKey.isNullOrBlank()) {
+            if (existingHash == payloadHash) return existingKey
+            throw IllegalStateException("Unresolved pending purchase exists; retry it before submitting a different purchase")
+        }
+        val newKey = UUID.randomUUID().toString()
+        syncDao.saveSyncState(current.copy(pendingOpKey = newKey, pendingOpPayloadHash = payloadHash))
+        return newKey
+    }
+
+    private fun clearDurableOpKey() {
+        val current = syncDao.getSyncState() ?: return
+        syncDao.saveSyncState(current.copy(pendingOpKey = null, pendingOpPayloadHash = null))
     }
 
     fun invalidatePurchaseOnline(

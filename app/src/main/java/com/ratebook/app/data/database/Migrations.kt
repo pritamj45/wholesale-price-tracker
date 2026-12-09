@@ -60,7 +60,9 @@ val MIGRATION_1_2 = object : Migration(1, 2) {
                 requiresRepairing INTEGER NOT NULL DEFAULT 0,
                 pendingAckVersion INTEGER,
                 pendingAckSnapshotId TEXT,
-                pendingAckChecksum TEXT
+                pendingAckChecksum TEXT,
+                pendingOpKey TEXT,
+                pendingOpPayloadHash TEXT
             )
             """.trimIndent()
         )

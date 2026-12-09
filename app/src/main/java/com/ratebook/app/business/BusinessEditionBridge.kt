@@ -27,8 +27,7 @@ interface BusinessEditionBridge {
         unit: PurchaseUnit,
         supplierName: String,
         invoiceRef: String,
-        notes: String,
-        idempotencyKey: String
+        notes: String
     ): Result<Unit>
 
     fun createProductAndPurchaseOnline(
@@ -39,8 +38,7 @@ interface BusinessEditionBridge {
         unit: PurchaseUnit,
         supplierName: String,
         invoiceRef: String,
-        notes: String,
-        idempotencyKey: String
+        notes: String
     ): Result<Unit>
 
     fun invalidatePurchaseOnline(context: Context, localPurchaseId: Long, reason: String): Result<Unit>

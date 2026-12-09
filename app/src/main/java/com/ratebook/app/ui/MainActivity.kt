@@ -526,7 +526,6 @@ private fun RateBookRoot(
             ) { entry ->
                 val argId = entry.arguments?.getLong("productId") ?: -1L
                 val allProducts by viewModel.allProductsWithLatest.collectAsState()
-                var pendingIdempotencyKey by remember { mutableStateOf(java.util.UUID.randomUUID().toString()) }
                 AddPurchaseScreen(
                     products = allProducts.map { it.product },
                     initialProductId = if (argId > 0L) argId else null,
@@ -535,14 +534,13 @@ private fun RateBookRoot(
                         if (BusinessEditionProvider.bridge.isBusinessAvailable) {
                             scope.launch(kotlinx.coroutines.Dispatchers.IO) {
                                 val res = BusinessEditionProvider.bridge.createProductAndPurchaseOnline(
-                                    context, prod, dateEpochDay, costPaise, unit, supplier, invoice, notes, pendingIdempotencyKey
+                                    context, prod, dateEpochDay, costPaise, unit, supplier, invoice, notes
                                 )
                                 res.onSuccess {
-                                    pendingIdempotencyKey = java.util.UUID.randomUUID().toString()
                                     viewModel.notifyMessage("Saved to Business server. Tap Refresh to sync.")
                                     scope.launch(kotlinx.coroutines.Dispatchers.Main) { navController.popBackStack() }
                                 }.onFailure { err ->
-                                    viewModel.notifyMessage("Business write rejected (retry keeps same key): ${err.message}")
+                                    viewModel.notifyMessage("Business write rejected: ${err.message}")
                                 }
                             }
                         } else {
@@ -562,14 +560,13 @@ private fun RateBookRoot(
                         if (BusinessEditionProvider.bridge.isBusinessAvailable) {
                             scope.launch(kotlinx.coroutines.Dispatchers.IO) {
                                 val res = BusinessEditionProvider.bridge.submitPurchaseOnline(
-                                    context, productId, dateEpochDay, costPaise, unit, supplier, invoice, notes, pendingIdempotencyKey
+                                    context, productId, dateEpochDay, costPaise, unit, supplier, invoice, notes
                                 )
                                 res.onSuccess {
-                                    pendingIdempotencyKey = java.util.UUID.randomUUID().toString()
                                     viewModel.notifyMessage("Saved to Business server. Tap Refresh to sync.")
                                     scope.launch(kotlinx.coroutines.Dispatchers.Main) { navController.popBackStack() }
                                 }.onFailure { err ->
-                                    viewModel.notifyMessage("Business write rejected (retry keeps same key): ${err.message}")
+                                    viewModel.notifyMessage("Business write rejected: ${err.message}")
                                 }
                             }
                         } else {

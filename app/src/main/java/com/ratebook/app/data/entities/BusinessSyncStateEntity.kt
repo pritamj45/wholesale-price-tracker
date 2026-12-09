@@ -18,5 +18,7 @@ data class BusinessSyncStateEntity(
     val requiresRepairing: Boolean = false,
     val pendingAckVersion: Long? = null,
     val pendingAckSnapshotId: String? = null,
-    val pendingAckChecksum: String? = null
+    val pendingAckChecksum: String? = null,
+    val pendingOpKey: String? = null,
+    val pendingOpPayloadHash: String? = null
 )

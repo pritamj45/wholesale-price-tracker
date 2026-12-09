@@ -163,41 +163,78 @@ class BusinessSyncAndRecoveryRobolectricTest {
                     .joinToString("") { "%02x".format(it) }
                 assertEquals(expectedPythonHash, BusinessSyncEngine.computeCanonicalJsonSha256(unicodeObj))
 
-                // Purchase retry reuses the exact same idempotency_key
-                val idemKey = "99999999-9999-4999-8999-999999999999"
+                // Durable purchase idempotency across process death:
+                // 1) db2/engine2 submits purchase -> 500 uncertain outcome -> db2 closes
                 server.enqueue(MockResponse().setResponseCode(500).setBody("Drop"))
-                server.enqueue(MockResponse().setResponseCode(201).setBody("""{"id":"pur-2","cost_paise":9500}"""))
                 var firstPurFailed = false
                 try {
-                    engine2.createPurchaseOnline(baseUrl, dummyPinHex, null, "tok-1", "p-1", 20401L, 9500L, PurchaseUnit.KILOGRAM, "Agri", "INV-2", "", idemKey)
+                    engine2.createPurchaseOnline(baseUrl, dummyPinHex, null, "tok-1", "p-1", 20401L, 9500L, PurchaseUnit.KILOGRAM, "Agri", "INV-2", "")
                 } catch (_: IllegalStateException) {
                     firstPurFailed = true
                 }
                 assertTrue(firstPurFailed)
-                assertEquals("pur-2", engine2.createPurchaseOnline(baseUrl, dummyPinHex, null, "tok-1", "p-1", 20401L, 9500L, PurchaseUnit.KILOGRAM, "Agri", "INV-2", "", idemKey).getString("id"))
+                val persistedOpKey = db2.businessSyncDao().getSyncState()!!.pendingOpKey
+                assertNotNull(persistedOpKey)
+            } finally {
+                db2.close()
+            }
+
+            // 2) Simulate process restart with fresh db3 + engine3
+            val db3 = Room.databaseBuilder(context, RateBookDatabase::class.java, dbName)
+                .allowMainThreadQueries()
+                .build()
+            try {
+                val engine3 = BusinessSyncEngine(db3)
+                assertEquals(persistedOpKey, db3.businessSyncDao().getSyncState()!!.pendingOpKey)
+
+                // Different purchase blocked while unresolved pending op exists
+                var diffBlocked = false
+                try {
+                    engine3.createPurchaseOnline(baseUrl, dummyPinHex, null, "tok-1", "p-1", 20401L, 9999L, PurchaseUnit.KILOGRAM, "Agri", "INV-2", "")
+                } catch (_: IllegalStateException) {
+                    diffBlocked = true
+                }
+                assertTrue("Expected different purchase to be blocked while pendingOpKey unresolved", diffBlocked)
+
+                // Retry same purchase -> reuses exact same persisted idempotency_key -> 201 clears pendingOpKey
+                server.enqueue(MockResponse().setResponseCode(201).setBody("""{"id":"pur-2","cost_paise":9500}"""))
+                assertEquals("pur-2", engine3.createPurchaseOnline(baseUrl, dummyPinHex, null, "tok-1", "p-1", 20401L, 9500L, PurchaseUnit.KILOGRAM, "Agri", "INV-2", "").getString("id"))
+                assertNull(db3.businessSyncDao().getSyncState()!!.pendingOpKey)
+
+                // Verify via RecordedRequests that both attempts sent the exact same idempotency_key
+                val recorded = mutableListOf<JSONObject>()
+                repeat(server.requestCount) {
+                    val req = server.takeRequest()
+                    if (req.path == "/api/v1/purchases") {
+                        recorded.add(JSONObject(req.body.readUtf8()))
+                    }
+                }
+                assertEquals(2, recorded.size)
+                assertEquals(persistedOpKey, recorded[0].getString("idempotency_key"))
+                assertEquals(persistedOpKey, recorded[1].getString("idempotency_key"))
 
                 // Atomic combined product + initial purchase endpoint
                 server.enqueue(MockResponse().setResponseCode(201).setBody("""{"product":{"id":"p-4"},"purchase":{"id":"pur-4"}}"""))
-                val combo = engine2.createProductAndPurchaseOnline(
+                val combo = engine3.createProductAndPurchaseOnline(
                     baseUrl, dummyPinHex, null, "tok-1", "Urad Dal", "", "", PurchaseUnit.KILOGRAM, emptyList(),
-                    20402L, 10500L, PurchaseUnit.KILOGRAM, "Agri", "INV-4", "", "88888888-8888-4888-8888-888888888888"
+                    20402L, 10500L, PurchaseUnit.KILOGRAM, "Agri", "INV-4", ""
                 )
                 assertEquals("p-4", combo.getJSONObject("product").getString("id"))
 
                 server.enqueue(MockResponse().setResponseCode(200).setBody("""{"id":"pur-1","is_invalidated":true}"""))
-                assertTrue(engine2.invalidatePurchaseOnline(baseUrl, dummyPinHex, null, "tok-1", "pur-1", "Wrong entry").getBoolean("is_invalidated"))
+                assertTrue(engine3.invalidatePurchaseOnline(baseUrl, dummyPinHex, null, "tok-1", "pur-1", "Wrong entry").getBoolean("is_invalidated"))
 
                 // Offline server rejection (shutdown server -> write must fail)
                 server.shutdown()
                 var offlineRejected = false
                 try {
-                    engine2.createProductOnline(baseUrl, dummyPinHex, null, "tok-1", "Offline Dal", "", "", PurchaseUnit.KILOGRAM, emptyList())
+                    engine3.createProductOnline(baseUrl, dummyPinHex, null, "tok-1", "Offline Dal", "", "", PurchaseUnit.KILOGRAM, emptyList())
                 } catch (_: Exception) {
                     offlineRejected = true
                 }
                 assertTrue("Expected offline write rejection", offlineRejected)
             } finally {
-                db2.close()
+                db3.close()
             }
         } finally {
             runCatching { server.shutdown() }

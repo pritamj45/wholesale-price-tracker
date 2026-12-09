@@ -98,8 +98,7 @@ object BusinessEditionProvider {
             unit: PurchaseUnit,
             supplierName: String,
             invoiceRef: String,
-            notes: String,
-            idempotencyKey: String
+            notes: String
         ): Result<Unit> = runCatching {
             val (db, state, token) = requireAuthorizedSession(context)
             val existing = db.businessSyncDao().findProductById(localProductId)
@@ -116,8 +115,7 @@ object BusinessEditionProvider {
                 unit = unit,
                 supplierName = supplierName,
                 invoiceRef = invoiceRef,
-                notes = notes,
-                idempotencyKey = idempotencyKey
+                notes = notes
             )
         }
 
@@ -129,8 +127,7 @@ object BusinessEditionProvider {
             unit: PurchaseUnit,
             supplierName: String,
             invoiceRef: String,
-            notes: String,
-            idempotencyKey: String
+            notes: String
         ): Result<Unit> = runCatching {
             val (db, state, token) = requireAuthorizedSession(context)
             val aliases = product.aliases.split(",").map { it.trim() }.filter { it.isNotEmpty() }
@@ -149,8 +146,7 @@ object BusinessEditionProvider {
                 unit = unit,
                 supplierName = supplierName,
                 invoiceRef = invoiceRef,
-                notes = notes,
-                idempotencyKey = idempotencyKey
+                notes = notes
             )
         }
 
