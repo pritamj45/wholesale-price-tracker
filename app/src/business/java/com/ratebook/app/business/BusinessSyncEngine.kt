@@ -389,11 +389,14 @@ class BusinessSyncEngine(
             .build()
         client.newCall(req).execute().use { resp ->
             if (resp.isSuccessful) {
-                clearDurableOpKey()
-                return JSONObject(resp.body!!.string())
+                val rawBody = resp.body?.string()
+                    ?: throw IllegalStateException("Empty response body on purchase write (${resp.code})")
+                val parsed = JSONObject(rawBody)
+                syncDao.clearPendingOpKey()
+                return parsed
             }
             if (resp.code in 400..499 && resp.code != 408 && resp.code != 429) {
-                clearDurableOpKey()
+                syncDao.clearPendingOpKey()
             }
             throw IllegalStateException("Server rejected purchase write (${resp.code})")
         }
@@ -443,32 +446,36 @@ class BusinessSyncEngine(
             .build()
         client.newCall(req).execute().use { resp ->
             if (resp.isSuccessful) {
-                clearDurableOpKey()
-                return JSONObject(resp.body!!.string())
+                val rawBody = resp.body?.string()
+                    ?: throw IllegalStateException("Empty response body on combined write (${resp.code})")
+                val parsed = JSONObject(rawBody)
+                syncDao.clearPendingOpKey()
+                return parsed
             }
             if (resp.code in 400..499 && resp.code != 408 && resp.code != 429) {
-                clearDurableOpKey()
+                syncDao.clearPendingOpKey()
             }
             throw IllegalStateException("Server rejected combined write (${resp.code})")
         }
     }
 
     private fun acquireDurableOpKey(payloadHash: String): String {
-        val current = syncDao.getSyncState() ?: BusinessSyncStateEntity()
-        val existingKey = current.pendingOpKey
-        val existingHash = current.pendingOpPayloadHash
-        if (!existingKey.isNullOrBlank()) {
-            if (existingHash == payloadHash) return existingKey
-            throw IllegalStateException("Unresolved pending purchase exists; retry it before submitting a different purchase")
+        return database.runInTransaction<String> {
+            syncDao.ensureSyncStateRow()
+            val current = syncDao.getSyncState()!!
+            val existingKey = current.pendingOpKey
+            val existingHash = current.pendingOpPayloadHash
+            if (!existingKey.isNullOrBlank()) {
+                if (existingHash == payloadHash) return@runInTransaction existingKey
+                throw IllegalStateException("Unresolved pending purchase exists; retry it before submitting a different purchase")
+            }
+            val newKey = UUID.randomUUID().toString()
+            val claimed = syncDao.tryClaimPendingOpKey(newKey, payloadHash)
+            if (claimed != 1) {
+                throw IllegalStateException("Concurrent pending purchase claim detected; retry")
+            }
+            newKey
         }
-        val newKey = UUID.randomUUID().toString()
-        syncDao.saveSyncState(current.copy(pendingOpKey = newKey, pendingOpPayloadHash = payloadHash))
-        return newKey
-    }
-
-    private fun clearDurableOpKey() {
-        val current = syncDao.getSyncState() ?: return
-        syncDao.saveSyncState(current.copy(pendingOpKey = null, pendingOpPayloadHash = null))
     }
 
     fun invalidatePurchaseOnline(

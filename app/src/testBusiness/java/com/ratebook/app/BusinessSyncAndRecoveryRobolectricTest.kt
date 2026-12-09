@@ -11,8 +11,13 @@ import com.ratebook.app.domain.models.Product
 import com.ratebook.app.domain.models.PurchaseUnit
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.SocketPolicy
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -164,13 +169,13 @@ class BusinessSyncAndRecoveryRobolectricTest {
                     .joinToString("") { "%02x".format(it) }
                 assertEquals(expectedPythonHash, BusinessSyncEngine.computeCanonicalJsonSha256(unicodeObj))
 
-                // Durable purchase idempotency across process death:
-                // 1) db2/engine2 submits purchase -> 500 uncertain outcome -> db2 closes
-                server.enqueue(MockResponse().setResponseCode(500).setBody("Drop"))
+                // Durable purchase idempotency across real transport failure & process death:
+                // 1) db2/engine2 submits purchase -> server receives request then drops connection -> db2 closes
+                server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
                 var firstPurFailed = false
                 try {
                     engine2.createPurchaseOnline(baseUrl, dummyPinHex, null, "tok-1", "p-1", 20401L, 9500L, PurchaseUnit.KILOGRAM, "Agri", "INV-2", "")
-                } catch (_: IllegalStateException) {
+                } catch (_: Exception) {
                     firstPurFailed = true
                 }
                 assertTrue(firstPurFailed)
@@ -214,6 +219,32 @@ class BusinessSyncAndRecoveryRobolectricTest {
                 assertEquals(persistedOpKey, recorded[0].getString("idempotency_key"))
                 assertEquals(persistedOpKey, recorded[1].getString("idempotency_key"))
 
+                // Response-body failure after HTTP 201 must preserve pendingOpKey until body is parsed
+                server.enqueue(MockResponse().setResponseCode(201).setBody("{\"id\":\"pur-partial\""))
+                var bodyParseFailed = false
+                try {
+                    engine3.createPurchaseOnline(baseUrl, dummyPinHex, null, "tok-1", "p-1", 20403L, 8800L, PurchaseUnit.KILOGRAM, "Agri", "INV-3", "")
+                } catch (_: JSONException) {
+                    bodyParseFailed = true
+                }
+                assertTrue("Expected truncated 201 response body to fail", bodyParseFailed)
+                val bodyFailOpKey = db3.businessSyncDao().getSyncState()!!.pendingOpKey
+                assertNotNull("pendingOpKey must remain set after 201 response-body failure", bodyFailOpKey)
+
+                server.enqueue(MockResponse().setResponseCode(201).setBody("""{"id":"pur-3","cost_paise":8800}"""))
+                assertEquals("pur-3", engine3.createPurchaseOnline(baseUrl, dummyPinHex, null, "tok-1", "p-1", 20403L, 8800L, PurchaseUnit.KILOGRAM, "Agri", "INV-3", "").getString("id"))
+                assertNull(db3.businessSyncDao().getSyncState()!!.pendingOpKey)
+                val bodyRetryReqs = mutableListOf<JSONObject>()
+                repeat(2) {
+                    val req = server.takeRequest()
+                    if (req.path == "/api/v1/purchases") {
+                        bodyRetryReqs.add(JSONObject(req.body.readUtf8()))
+                    }
+                }
+                assertEquals(2, bodyRetryReqs.size)
+                assertEquals(bodyFailOpKey, bodyRetryReqs[0].getString("idempotency_key"))
+                assertEquals(bodyFailOpKey, bodyRetryReqs[1].getString("idempotency_key"))
+
                 // Atomic combined product + initial purchase endpoint
                 server.enqueue(MockResponse().setResponseCode(201).setBody("""{"product":{"id":"p-4"},"purchase":{"id":"pur-4"}}"""))
                 val combo = engine3.createProductAndPurchaseOnline(
@@ -239,6 +270,66 @@ class BusinessSyncAndRecoveryRobolectricTest {
             }
         } finally {
             runCatching { server.shutdown() }
+        }
+    }
+
+    @Test
+    fun concurrentPurchaseReservationsAllowOnlyOnePendingSlot() {
+        val context: Context = ApplicationProvider.getApplicationContext()
+        val dbName = "ratebook-concurrent-opkey-test.db"
+        context.deleteDatabase(dbName)
+        val db = Room.databaseBuilder(context, RateBookDatabase::class.java, dbName)
+            .allowMainThreadQueries()
+            .build()
+        val server = MockWebServer()
+        server.start()
+        val executor = Executors.newFixedThreadPool(2)
+        try {
+            val baseUrl = server.url("/").toString().trimEnd('/')
+            val dummyPinHex = "0".repeat(64)
+            val engine = BusinessSyncEngine(db)
+            // Delay the single allowed response so both threads overlap on reservation/execution
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(201)
+                    .setBodyDelay(300, TimeUnit.MILLISECONDS)
+                    .setBody("""{"id":"pur-conc-1"}""")
+            )
+
+            val startGate = CountDownLatch(1)
+            val results = java.util.Collections.synchronizedList(mutableListOf<Result<String>>())
+            val f1 = executor.submit {
+                startGate.await(5, TimeUnit.SECONDS)
+                results.add(
+                    runCatching {
+                        engine.createPurchaseOnline(baseUrl, dummyPinHex, null, "tok-1", "p-1", 20401L, 9100L, PurchaseUnit.KILOGRAM, "S1", "I1", "")
+                            .getString("id")
+                    }
+                )
+            }
+            val f2 = executor.submit {
+                startGate.await(5, TimeUnit.SECONDS)
+                results.add(
+                    runCatching {
+                        engine.createPurchaseOnline(baseUrl, dummyPinHex, null, "tok-1", "p-1", 20401L, 9200L, PurchaseUnit.KILOGRAM, "S2", "I2", "")
+                            .getString("id")
+                    }
+                )
+            }
+            startGate.countDown()
+            f1.get(10, TimeUnit.SECONDS)
+            f2.get(10, TimeUnit.SECONDS)
+
+            assertEquals(2, results.size)
+            assertEquals(1, results.count { it.isSuccess })
+            assertEquals(1, results.count { it.isFailure })
+            assertEquals("Only one request should reach server while pending slot is claimed", 1, server.requestCount)
+            assertNull(db.businessSyncDao().getSyncState()?.pendingOpKey)
+        } finally {
+            executor.shutdownNow()
+            runCatching { server.shutdown() }
+            db.close()
+            context.deleteDatabase(dbName)
         }
     }
 }

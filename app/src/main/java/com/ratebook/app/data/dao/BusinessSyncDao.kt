@@ -58,4 +58,17 @@ interface BusinessSyncDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     fun saveSyncState(state: BusinessSyncStateEntity)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    fun ensureSyncStateRow(state: BusinessSyncStateEntity = BusinessSyncStateEntity())
+
+    @Query(
+        "UPDATE business_sync_state " +
+            "SET pendingOpKey = :newKey, pendingOpPayloadHash = :payloadHash " +
+            "WHERE id = 1 AND (pendingOpKey IS NULL OR pendingOpKey = '')"
+    )
+    fun tryClaimPendingOpKey(newKey: String, payloadHash: String): Int
+
+    @Query("UPDATE business_sync_state SET pendingOpKey = NULL, pendingOpPayloadHash = NULL WHERE id = 1")
+    fun clearPendingOpKey()
 }
