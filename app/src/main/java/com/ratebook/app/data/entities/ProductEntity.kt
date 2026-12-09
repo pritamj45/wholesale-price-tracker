@@ -11,7 +11,8 @@ import com.ratebook.app.domain.models.PurchaseUnit
     indices = [
         Index(value = ["name"]),
         Index(value = ["isArchived", "name"]),
-        Index(value = ["isDemo"])
+        Index(value = ["isDemo"]),
+        Index(value = ["uuid"])
     ]
 )
 data class ProductEntity(
@@ -25,7 +26,13 @@ data class ProductEntity(
     val isArchived: Boolean = false,
     val isDemo: Boolean = false,
     val createdAtMillis: Long = System.currentTimeMillis(),
-    val updatedAtMillis: Long = System.currentTimeMillis()
+    val updatedAtMillis: Long = System.currentTimeMillis(),
+    // Phase 4A Business sync metadata (nullable/defaulted; Basic v1 rows preserved intact)
+    val uuid: String? = null,
+    val recordVersion: Int = 1,
+    val updatedByDisplay: String = "",
+    val sourcePlatform: String = "ANDROID",
+    val isBusinessSynced: Boolean = false
 ) {
     fun toDomain(): Product = Product(
         id = id,

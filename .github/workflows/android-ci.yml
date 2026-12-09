@@ -26,11 +26,19 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Run unit tests
-        run: gradle testDebugUnitTest
+      - name: Run Basic & Business unit tests
+        run: gradle testBasicDebugUnitTest testBusinessDebugUnitTest
 
-      - name: Build debug APK
-        run: gradle assembleDebug
+      - name: Build Basic & Business debug APKs
+        run: gradle assembleBasicDebug assembleBusinessDebug
+
+      - name: Verify Basic flavor has NO INTERNET permission
+        run: |
+          BASIC_MANIFEST="app/build/intermediates/merged_manifests/basicDebug/processBasicDebugManifest/AndroidManifest.xml"
+          if grep -q "android.permission.INTERNET" "$BASIC_MANIFEST"; then
+            echo "ERROR: Basic flavor must not include INTERNET permission!"
+            exit 1
+          fi
 
       - name: Decode release keystore (if configured)
         id: release_signing
@@ -50,19 +58,26 @@ jobs:
           RATEBOOK_KEYSTORE_PASSWORD: ${{ secrets.RATEBOOK_KEYSTORE_PASSWORD }}
           RATEBOOK_KEY_ALIAS: ${{ secrets.RATEBOOK_KEY_ALIAS }}
           RATEBOOK_KEY_PASSWORD: ${{ secrets.RATEBOOK_KEY_PASSWORD }}
-        run: gradle assembleRelease
+        run: gradle assembleBasicRelease assembleBusinessRelease
 
-      - name: Upload Debug APK artifact
+      - name: Upload Basic Debug APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ratebook-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: ratebook-basic-debug-apk
+          path: app/build/outputs/apk/basic/debug/app-basic-debug.apk
           if-no-files-found: error
 
-      - name: Upload Signed Release APK artifact
+      - name: Upload Business Debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ratebook-business-debug-apk
+          path: app/build/outputs/apk/business/debug/app-business-debug.apk
+          if-no-files-found: error
+
+      - name: Upload Signed Release APK artifacts
         if: steps.release_signing.outputs.signed == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: ratebook-release-apk
-          path: app/build/outputs/apk/release/app-release.apk
+          name: ratebook-release-apks
+          path: app/build/outputs/apk/*/release/*-release.apk
           if-no-files-found: error
