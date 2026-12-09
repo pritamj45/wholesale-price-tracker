@@ -72,7 +72,8 @@ class RoomMigrationAndSyncRobolectricTest {
             .allowMainThreadQueries()
             .build()
 
-        roomDb.use { db ->
+        try {
+            val db = roomDb
             val syncDao = db.businessSyncDao()
             val pCursor = db.openHelper.readableDatabase.query("SELECT id, name, uuid, isBusinessSynced FROM products WHERE id = 10")
             pCursor.use {
@@ -130,6 +131,8 @@ class RoomMigrationAndSyncRobolectricTest {
                 )
             )
             assertEquals(-1L, dupInsert)
+        } finally {
+            roomDb.close()
         }
     }
 }
