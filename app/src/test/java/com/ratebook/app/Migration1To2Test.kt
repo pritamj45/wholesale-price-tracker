@@ -144,12 +144,13 @@ class Migration1To2Test {
             assertEquals(102L, purRs.getLong("id"))
             assertEquals(1, purRs.getInt("isInvalidated"))
             assertEquals("Wrong rate", purRs.getString("invalidationReason"))
-            assertEquals(36, purRs.getString("uuid").length)
+            val existingPurUuid = purRs.getString("uuid")
+            assertEquals(36, existingPurUuid.length)
+            purRs.close()
 
             // 5. P0.1 & P0.2 Regression: UNIQUE UUID prevents duplicate purchase replay; UPDATE product preserves purchases
             st.execute("CREATE UNIQUE INDEX IF NOT EXISTS index_products_uuid_u ON products(uuid)")
             st.execute("CREATE UNIQUE INDEX IF NOT EXISTS index_purchase_records_uuid_u ON purchase_records(uuid)")
-            val existingPurUuid = purRs.getString("uuid")
             st.execute(
                 "INSERT OR IGNORE INTO purchase_records (productId, purchaseDateEpochDay, costPaise, unit, uuid, isBusinessSynced, createdAtMillis) " +
                     "VALUES (42, 20400, 11250, 'KILOGRAM', '$existingPurUuid', 1, 1700000002000)"
