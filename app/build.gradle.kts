@@ -91,8 +91,24 @@ android {
         buildConfig = true
     }
 
+    flavorDimensions += "edition"
+    productFlavors {
+        create("basic") {
+            dimension = "edition"
+            buildConfigField("boolean", "IS_BUSINESS_EDITION", "false")
+        }
+        create("business") {
+            dimension = "edition"
+            buildConfigField("boolean", "IS_BUSINESS_EDITION", "true")
+        }
+    }
+
     ksp {
         arg("room.schemaLocation", "$projectDir/schemas")
+    }
+
+    sourceSets {
+        getByName("androidTest").assets.srcDirs("$projectDir/schemas")
     }
 }
 
@@ -118,6 +134,9 @@ dependencies {
     val roomVersion = "2.6.1"
     implementation("androidx.room:room-runtime:$roomVersion")
     implementation("androidx.room:room-ktx:$roomVersion")
+
+    // Business edition LAN HTTPS + SPKI pinning (unused in Basic offline mode)
+    "businessImplementation"("com.squareup.okhttp3:okhttp:4.12.0")
     ksp("androidx.room:room-compiler:$roomVersion")
 
     // Optional Biometric / Device Credential App Lock
@@ -126,6 +145,13 @@ dependencies {
     // Unit Testing
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
+    testImplementation("org.xerial:sqlite-jdbc:3.46.1.3")
+    testImplementation("org.robolectric:robolectric:4.13")
+    testImplementation("androidx.test:core:1.6.1")
+    "testBusinessImplementation"("com.squareup.okhttp3:mockwebserver:4.12.0")
+    androidTestImplementation("androidx.room:room-testing:$roomVersion")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation("androidx.test:runner:1.6.2")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
     debugImplementation("androidx.compose.ui:ui-test-manifest")

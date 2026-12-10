@@ -19,7 +19,8 @@ import com.ratebook.app.domain.models.PurchaseUnit
     ],
     indices = [
         Index(value = ["productId", "isInvalidated", "purchaseDateEpochDay", "createdAtMillis"]),
-        Index(value = ["isDemo"])
+        Index(value = ["isDemo"]),
+        Index(value = ["uuid"], unique = true)
     ]
 )
 data class PurchaseRecordEntity(
@@ -36,7 +37,12 @@ data class PurchaseRecordEntity(
     val invalidationReason: String = "",
     val invalidatedAtMillis: Long? = null,
     val isDemo: Boolean = false,
-    val createdAtMillis: Long = System.currentTimeMillis()
+    val createdAtMillis: Long = System.currentTimeMillis(),
+    // Phase 4A Business sync metadata (nullable/defaulted; Basic v1 rows preserved intact)
+    val uuid: String? = null,
+    val createdByDisplay: String = "",
+    val sourcePlatform: String = "ANDROID",
+    val isBusinessSynced: Boolean = false
 ) {
     fun toDomain(): PurchaseRecord = PurchaseRecord(
         id = id,
