@@ -1,7 +1,6 @@
 package com.ratebook.app.business
 
 import android.util.Base64
-import okhttp3.CertificatePinner
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import java.security.MessageDigest
@@ -37,7 +36,7 @@ object PinnedLanHttpClient {
         spkiPinHex: String,
         nextSpkiPinHex: String? = null
     ): OkHttpClient {
-        val host = serverUrl.toHttpUrl().host
+        require(serverUrl.toHttpUrl().host.isNotBlank()) { "Expected valid HTTPS host in serverUrl" }
         val allowedPins = buildSet {
             val primary = spkiPinHex.trim().lowercase()
             require(primary.length == 64) { "Expected 64-char hex SPKI SHA-256 pin" }
@@ -47,12 +46,6 @@ object PinnedLanHttpClient {
                 require(next.length == 64) { "Expected 64-char hex next SPKI SHA-256 pin" }
                 add(next)
             }
-        }
-
-        val pinnerBuilder = CertificatePinner.Builder()
-            .add(host, hexSha256ToOkHttpPin(spkiPinHex))
-        if (!nextSpkiPinHex.isNullOrBlank()) {
-            pinnerBuilder.add(host, hexSha256ToOkHttpPin(nextSpkiPinHex))
         }
 
         val spkiTrustManager = object : X509TrustManager {
@@ -79,9 +72,9 @@ object PinnedLanHttpClient {
             init(null, arrayOf<TrustManager>(spkiTrustManager), SecureRandom())
         }
 
+        // Enforce leaf SPKI pinning in spkiTrustManager + strict SAN check via OkHttp's default OkHostnameVerifier
         return OkHttpClient.Builder()
             .sslSocketFactory(sslContext.socketFactory, spkiTrustManager)
-            .certificatePinner(pinnerBuilder.build())
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
