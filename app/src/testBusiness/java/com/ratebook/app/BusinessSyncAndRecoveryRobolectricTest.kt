@@ -4,7 +4,11 @@ import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.ratebook.app.business.BusinessEditionProvider
+import com.ratebook.app.business.BusinessPairingClient
 import com.ratebook.app.business.BusinessSyncEngine
+import com.ratebook.app.business.PinnedLanHttpClient
+import okhttp3.tls.HandshakeCertificates
+import okhttp3.tls.HeldCertificate
 import com.ratebook.app.data.database.RateBookDatabase
 import com.ratebook.app.data.entities.BusinessSyncStateEntity
 import com.ratebook.app.domain.models.Product
@@ -414,6 +418,65 @@ class BusinessSyncAndRecoveryRobolectricTest {
             runCatching { server.shutdown() }
             db.close()
             context.deleteDatabase(dbName)
+        }
+    }
+
+    @Test
+    fun selfSignedLanTlsEnforcesSpkiPinAndSanVerification() {
+        val heldCert = HeldCertificate.Builder()
+            .addSubjectAlternativeName("localhost")
+            .addSubjectAlternativeName("127.0.0.1")
+            .build()
+        val serverCertificates = HandshakeCertificates.Builder()
+            .heldCertificate(heldCert)
+            .build()
+
+        val tlsServer = MockWebServer()
+        tlsServer.useHttps(serverCertificates.sslSocketFactory(), false)
+        tlsServer.start()
+        try {
+            val baseUrl = tlsServer.url("/").toString().trimEnd('/')
+            val actualPinHex = PinnedLanHttpClient.computeSpkiSha256Hex(heldCert.certificate)
+            val pairingClient = BusinessPairingClient()
+
+            // Matching self-signed cert + SPKI pin + SAN succeeds
+            tlsServer.enqueue(MockResponse().setResponseCode(200).setBody("""{"status":"ok"}"""))
+            assertTrue(pairingClient.testConnection(baseUrl, actualPinHex, null))
+
+            // Wrong SPKI pin is rejected during TLS handshake
+            var wrongPinRejected = false
+            try {
+                pairingClient.testConnection(baseUrl, "f".repeat(64), null)
+            } catch (_: Exception) {
+                wrongPinRejected = true
+            }
+            assertTrue("Mismatched SPKI pin must reject TLS handshake", wrongPinRejected)
+
+            // Wrong SAN host (server cert only has localhost/127.0.0.1 vs mismatched IP SAN check)
+            val wrongSanCert = HeldCertificate.Builder()
+                .addSubjectAlternativeName("192.0.2.99")
+                .build()
+            val wrongSanServerCerts = HandshakeCertificates.Builder()
+                .heldCertificate(wrongSanCert)
+                .build()
+            val wrongSanServer = MockWebServer()
+            wrongSanServer.useHttps(wrongSanServerCerts.sslSocketFactory(), false)
+            wrongSanServer.start()
+            try {
+                val wrongSanUrl = wrongSanServer.url("/").toString().trimEnd('/')
+                val wrongSanPin = PinnedLanHttpClient.computeSpkiSha256Hex(wrongSanCert.certificate)
+                var sanRejected = false
+                try {
+                    pairingClient.testConnection(wrongSanUrl, wrongSanPin, null)
+                } catch (_: Exception) {
+                    sanRejected = true
+                }
+                assertTrue("Mismatched SAN must reject even when SPKI pin matches", sanRejected)
+            } finally {
+                runCatching { wrongSanServer.shutdown() }
+            }
+        } finally {
+            runCatching { tlsServer.shutdown() }
         }
     }
 }
