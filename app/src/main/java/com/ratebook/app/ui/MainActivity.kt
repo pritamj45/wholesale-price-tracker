@@ -139,8 +139,8 @@ private fun RateBookRoot(
         return
     }
 
-    // 2. Offline ECDSA device-bound activation gate
-    if (verifiedEntitlement == null) {
+    // 2. Offline ECDSA device-bound activation gate (Basic offline flavor only; Business authenticates via Server QR & license)
+    if (!BusinessEditionProvider.bridge.isBusinessAvailable && verifiedEntitlement == null) {
         Scaffold(snackbarHost = { SnackbarHost(snackbarHostState) }) { padding ->
             ActivationScreen(
                 deviceCode = viewModel.deviceCode,
@@ -270,7 +270,7 @@ private fun RateBookRoot(
 
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
-    val showBottomBar = currentRoute in listOf(Routes.SEARCH, Routes.PRODUCTS, Routes.SETTINGS)
+    val showBottomBar = currentRoute in listOf(Routes.SEARCH, Routes.PRODUCTS, Routes.SETTINGS, Routes.BUSINESS)
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -405,7 +405,7 @@ private fun RateBookRoot(
                 val themeStyle by viewModel.themeStyle.collectAsState()
                 val licenceLabel = verifiedEntitlement?.let {
                     "${it.planId.uppercase()} (${it.licenceId})"
-                }
+                } ?: if (BusinessEditionProvider.bridge.isBusinessAvailable) "BUSINESS (Server-Managed)" else null
                 SettingsScreen(
                     lastBackupMillis = lastBackupMillis,
                     appLockEnabled = appLockEnabled,
@@ -462,7 +462,7 @@ private fun RateBookRoot(
             composable(Routes.ABOUT) {
                 val licenceLabel = verifiedEntitlement?.let {
                     "${it.planId.uppercase()} (${it.licenceId})"
-                }
+                } ?: if (BusinessEditionProvider.bridge.isBusinessAvailable) "BUSINESS (Server-Managed)" else null
                 AboutScreen(
                     releaseMetadata = viewModel.releaseMetadata,
                     licencePlanLabel = licenceLabel,
