@@ -41,8 +41,8 @@ object PinnedLanHttpClient {
             val primary = spkiPinHex.trim().lowercase()
             require(primary.length == 64) { "Expected 64-char hex SPKI SHA-256 pin" }
             add(primary)
-            val next = nextSpkiPinHex?.trim()?.lowercase()
-            if (!next.isNullOrEmpty()) {
+            val next = nextSpkiPinHex?.trim()?.lowercase()?.takeIf { it.isNotEmpty() && it != "null" }
+            if (next != null) {
                 require(next.length == 64) { "Expected 64-char hex next SPKI SHA-256 pin" }
                 add(next)
             }

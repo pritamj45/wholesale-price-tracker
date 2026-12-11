@@ -135,7 +135,7 @@ class BusinessSyncEngine(
 
         val serverGen = manifest.getInt("server_generation")
         val role = manifest.getString("role")
-        val nextPinFromServer = manifest.optString("next_spki_pin_sha256").ifBlank { null }
+        val nextPinFromServer = manifest.optNullableString("next_spki_pin_sha256")
         if (expectedGeneration > 0 && serverGen != expectedGeneration) {
             return RefreshOutcome(localLastSyncedVersion, role, true, "REPAIR_REQUIRED")
         }
@@ -254,8 +254,8 @@ class BusinessSyncEngine(
                             purchaseRecordId = localPurchaseId,
                             purchaseUuid = pUuid,
                             reason = reason,
-                            invalidatedByDisplay = inv.optString("invalidated_by", ""),
-                            sourcePlatform = inv.optString("source_platform", "LAPTOP")
+                            invalidatedByDisplay = inv.optCleanString("invalidated_by", ""),
+                            sourcePlatform = inv.optCleanString("source_platform", "LAPTOP")
                         )
                     )
                     syncDao.markPurchaseInvalidatedMirror(pUuid, reason, System.currentTimeMillis())
@@ -596,12 +596,22 @@ class BusinessSyncEngine(
             current.copy(
                 lastSyncedVersion = version,
                 currentRole = role,
-                nextSpkiPinSha256 = nextPin ?: current.nextSpkiPinSha256,
+                nextSpkiPinSha256 = nextPin,
                 pendingAckVersion = pendingAckVersion,
                 pendingAckSnapshotId = pendingAckSnapshotId,
                 pendingAckChecksum = pendingAckChecksum
             )
         )
+    }
+
+    private fun JSONObject.optCleanString(key: String, fallback: String = ""): String {
+        if (isNull(key)) return fallback
+        return optString(key, fallback)
+    }
+
+    private fun JSONObject.optNullableString(key: String): String? {
+        if (isNull(key)) return null
+        return optString(key).takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
     }
 
     private fun productFromJson(p: JSONObject, existingLocalId: Long): ProductEntity {
@@ -614,16 +624,16 @@ class BusinessSyncEngine(
         return ProductEntity(
             id = existingLocalId,
             name = p.getString("name"),
-            brandOrGrade = p.optString("brand_or_grade", ""),
-            packSize = p.optString("pack_size", ""),
+            brandOrGrade = p.optCleanString("brand_or_grade", ""),
+            packSize = p.optCleanString("pack_size", ""),
             defaultUnit = PurchaseUnit.valueOf(p.getString("default_unit")),
             aliases = aliasesStr,
             isArchived = p.optBoolean("is_archived", false),
             isDemo = false,
             uuid = p.getString("id"),
             recordVersion = p.optInt("record_version", 1),
-            updatedByDisplay = p.optString("updated_by", ""),
-            sourcePlatform = p.optString("source_platform", "LAPTOP"),
+            updatedByDisplay = p.optCleanString("updated_by", ""),
+            sourcePlatform = p.optCleanString("source_platform", "LAPTOP"),
             isBusinessSynced = true
         )
     }
@@ -635,14 +645,14 @@ class BusinessSyncEngine(
             purchaseDateEpochDay = pr.getLong("purchase_date_epoch_day"),
             costPaise = pr.getLong("cost_paise"),
             unit = PurchaseUnit.valueOf(pr.getString("unit")),
-            supplierName = pr.optString("supplier_name", ""),
-            invoiceRef = pr.optString("invoice_ref", ""),
-            notes = pr.optString("notes", ""),
+            supplierName = pr.optCleanString("supplier_name", ""),
+            invoiceRef = pr.optCleanString("invoice_ref", ""),
+            notes = pr.optCleanString("notes", ""),
             isInvalidated = false,
             isDemo = false,
             uuid = pr.getString("id"),
-            createdByDisplay = pr.optString("created_by", ""),
-            sourcePlatform = pr.optString("source_platform", "LAPTOP"),
+            createdByDisplay = pr.optCleanString("created_by", ""),
+            sourcePlatform = pr.optCleanString("source_platform", "LAPTOP"),
             isBusinessSynced = true
         )
 }

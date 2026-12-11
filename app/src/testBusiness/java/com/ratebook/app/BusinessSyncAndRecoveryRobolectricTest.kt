@@ -157,11 +157,15 @@ class BusinessSyncAndRecoveryRobolectricTest {
                 val engine2 = BusinessSyncEngine(db2)
                 val outcome = engine2.refreshNow(baseUrl, dummyPinHex, null, "tok-1", 1, 5L)
                 assertEquals("PERMISSIONS_ONLY", outcome.appliedMode)
-                assertNull(db2.businessSyncDao().getSyncState()!!.pendingAckVersion)
+                val syncedState = db2.businessSyncDao().getSyncState()!!
+                assertNull(syncedState.pendingAckVersion)
+                assertNull("JSON null next_spki_pin_sha256 must not become literal string 'null'", syncedState.nextSpkiPinSha256)
+                // Legacy DB rows containing "null" string must also be tolerated cleanly
+                PinnedLanHttpClient.create(baseUrl, dummyPinHex, "null")
 
                 // All online write paths: create, update/archive, purchase, invalidate
                 server.enqueue(MockResponse().setResponseCode(201).setBody("""{"id":"p-3","name":"Chana Dal"}"""))
-                assertEquals("p-3", engine2.createProductOnline(baseUrl, dummyPinHex, null, "tok-1", "Chana Dal", "", "", PurchaseUnit.KILOGRAM, emptyList()).getString("id"))
+                assertEquals("p-3", engine2.createProductOnline(baseUrl, dummyPinHex, syncedState.nextSpkiPinSha256, "tok-1", "Chana Dal", "", "", PurchaseUnit.KILOGRAM, emptyList()).getString("id"))
 
                 server.enqueue(MockResponse().setResponseCode(200).setBody("""{"id":"p-1","is_archived":true}"""))
                 assertTrue(engine2.updateProductOnline(baseUrl, dummyPinHex, null, "tok-1", "p-1", 1, isArchived = true).getBoolean("is_archived"))

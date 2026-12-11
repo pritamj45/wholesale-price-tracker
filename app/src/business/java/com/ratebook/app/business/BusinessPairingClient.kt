@@ -33,7 +33,11 @@ class BusinessPairingClient {
             businessId = obj.getString("business_id"),
             serverGeneration = obj.getInt("server_generation"),
             spkiPinSha256 = obj.getString("spki_pin_sha256"),
-            nextSpkiPinSha256 = obj.optString("next_spki_pin_sha256").ifBlank { null },
+            nextSpkiPinSha256 = if (obj.isNull("next_spki_pin_sha256")) {
+                null
+            } else {
+                obj.optString("next_spki_pin_sha256").takeIf { it.isNotBlank() && it != "null" }
+            },
             pairingToken = obj.getString("pairing_token")
         )
     }
