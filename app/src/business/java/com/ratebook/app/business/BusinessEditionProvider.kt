@@ -71,6 +71,7 @@ object BusinessEditionProvider {
                     aliases = aliases
                 )
             }
+            autoRefreshAfterWrite(db, state, token)
         }
 
         override fun setProductArchivedOnline(context: Context, localProductId: Long, archived: Boolean): Result<Unit> =
@@ -88,6 +89,7 @@ object BusinessEditionProvider {
                     expectedRecordVersion = existing.recordVersion,
                     isArchived = archived
                 )
+                autoRefreshAfterWrite(db, state, token)
             }
 
         override fun submitPurchaseOnline(
@@ -117,6 +119,7 @@ object BusinessEditionProvider {
                 invoiceRef = invoiceRef,
                 notes = notes
             )
+            autoRefreshAfterWrite(db, state, token)
         }
 
         override fun createProductAndPurchaseOnline(
@@ -148,6 +151,7 @@ object BusinessEditionProvider {
                 invoiceRef = invoiceRef,
                 notes = notes
             )
+            autoRefreshAfterWrite(db, state, token)
         }
 
         override fun invalidatePurchaseOnline(context: Context, localPurchaseId: Long, reason: String): Result<Unit> =
@@ -164,7 +168,26 @@ object BusinessEditionProvider {
                     purchaseUuid = purUuid,
                     reason = reason
                 )
+                autoRefreshAfterWrite(db, state, token)
             }
+
+        private fun autoRefreshAfterWrite(
+            db: RateBookDatabase,
+            fallbackState: BusinessSyncStateEntity,
+            token: String
+        ) {
+            runCatching {
+                val latest = db.businessSyncDao().getSyncState() ?: fallbackState
+                BusinessSyncEngine(db).refreshNow(
+                    serverUrl = latest.serverUrl,
+                    spkiPinHex = latest.spkiPinSha256,
+                    nextPinHex = latest.nextSpkiPinSha256,
+                    accessToken = token,
+                    expectedGeneration = latest.serverGeneration,
+                    localLastSyncedVersion = latest.lastSyncedVersion
+                )
+            }
+        }
 
         @Composable
         override fun BusinessTabContent(onStatusMessage: (String) -> Unit) {

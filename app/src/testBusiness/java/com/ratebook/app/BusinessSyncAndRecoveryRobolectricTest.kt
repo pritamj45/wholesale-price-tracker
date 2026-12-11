@@ -11,6 +11,7 @@ import okhttp3.tls.HandshakeCertificates
 import okhttp3.tls.HeldCertificate
 import com.ratebook.app.data.database.RateBookDatabase
 import com.ratebook.app.data.entities.BusinessSyncStateEntity
+import com.ratebook.app.data.entities.ProductEntity
 import com.ratebook.app.domain.models.Product
 import com.ratebook.app.domain.models.PurchaseUnit
 import okhttp3.mockwebserver.MockResponse
@@ -481,6 +482,63 @@ class BusinessSyncAndRecoveryRobolectricTest {
             }
         } finally {
             runCatching { tlsServer.shutdown() }
+        }
+    }
+
+    @Test
+    fun onlineWriteAutoRefreshesLocalCache() {
+        val context: Context = ApplicationProvider.getApplicationContext()
+        val db = RateBookDatabase.getInstance(context)
+        val server = MockWebServer()
+        server.start()
+        val prefs = context.getSharedPreferences("ratebook_business_session", Context.MODE_PRIVATE)
+        try {
+            val baseUrl = server.url("/").toString().trimEnd('/')
+            val pinHex = "0".repeat(64)
+            prefs.edit().putString("access_token", "tok-auto").commit()
+
+            val localProdId = db.businessSyncDao().insertProductIfAbsent(
+                ProductEntity(
+                    name = "Chana Dal",
+                    defaultUnit = PurchaseUnit.KILOGRAM,
+                    uuid = "p-auto-1",
+                    isBusinessSynced = true
+                )
+            )
+            db.businessSyncDao().saveSyncState(
+                BusinessSyncStateEntity(
+                    serverUrl = baseUrl,
+                    spkiPinSha256 = pinHex,
+                    serverGeneration = 1,
+                    lastSyncedVersion = 9L,
+                    currentRole = "EDIT"
+                )
+            )
+
+            server.enqueue(MockResponse().setResponseCode(201).setBody("""{"id":"pur-auto-1","cost_paise":8500}"""))
+            server.enqueue(MockResponse().setResponseCode(200).setBody("""{"current_dataset_version":10,"min_incremental_version":1,"device_last_synced_version":9,"resync_required":false,"role":"EDIT","server_instance_id":"srv-1","server_generation":1,"spki_pin_sha256":"$pinHex","next_spki_pin_sha256":null}"""))
+            server.enqueue(
+                MockResponse().setResponseCode(200).setBody(
+                    """{"from_version":9,"to_version":10,"next_after_seq":109,"has_more":false,"changes":[{"seq":109,"dataset_version":10,"entity_type":"PURCHASE","entity_id":"pur-auto-1","op":"UPSERT","payload":{"id":"pur-auto-1","product_id":"p-auto-1","purchase_date_epoch_day":20798,"cost_paise":8500,"unit":"KILOGRAM","supplier_name":"pritam","invoice_ref":"nahhw123","notes":"gram floor"}}]}"""
+                )
+            )
+            server.enqueue(MockResponse().setResponseCode(200).setBody("""{"device_id":"dev-1","last_synced_version":10}"""))
+
+            val res = BusinessEditionProvider.bridge.submitPurchaseOnline(
+                context, localProdId, 20798L, 8500L, PurchaseUnit.KILOGRAM, "pritam", "nahhw123", "gram floor"
+            )
+            assertTrue("Expected auto-refreshed write to succeed: ${res.exceptionOrNull()}", res.isSuccess)
+            val syncedPurchase = db.businessSyncDao().findPurchaseByUuid("pur-auto-1")
+            assertNotNull("Auto-refresh should immediately persist new purchase locally", syncedPurchase)
+            assertEquals(8500L, syncedPurchase!!.costPaise)
+            assertEquals(10L, db.businessSyncDao().getSyncState()!!.lastSyncedVersion)
+        } finally {
+            prefs.edit().clear().commit()
+            db.businessSyncDao().clearBusinessSyncedInvalidations()
+            db.businessSyncDao().clearBusinessSyncedPurchases()
+            db.businessSyncDao().clearBusinessSyncedProducts()
+            db.businessSyncDao().saveSyncState(com.ratebook.app.data.entities.BusinessSyncStateEntity())
+            runCatching { server.shutdown() }
         }
     }
 }

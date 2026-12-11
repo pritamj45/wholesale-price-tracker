@@ -362,7 +362,7 @@ private fun RateBookRoot(
                             scope.launch(kotlinx.coroutines.Dispatchers.IO) {
                                 val res = BusinessEditionProvider.bridge.submitProductOnline(context, prod)
                                 res.onSuccess {
-                                    viewModel.notifyMessage("Saved to Business server. Tap Refresh to sync.")
+                                    viewModel.notifyMessage("Saved & synced")
                                 }.onFailure { err ->
                                     viewModel.notifyMessage("Business write rejected: ${err.message}")
                                 }
@@ -376,7 +376,7 @@ private fun RateBookRoot(
                             scope.launch(kotlinx.coroutines.Dispatchers.IO) {
                                 val res = BusinessEditionProvider.bridge.setProductArchivedOnline(context, productId, archived)
                                 res.onSuccess {
-                                    viewModel.notifyMessage("Archive updated on Business server. Tap Refresh to sync.")
+                                    viewModel.notifyMessage("Updated & synced")
                                 }.onFailure { err ->
                                     viewModel.notifyMessage("Business archive rejected: ${err.message}")
                                 }
@@ -503,7 +503,7 @@ private fun RateBookRoot(
                             scope.launch(kotlinx.coroutines.Dispatchers.IO) {
                                 val res = BusinessEditionProvider.bridge.invalidatePurchaseOnline(context, purchaseId, reason)
                                 res.onSuccess {
-                                    viewModel.notifyMessage("Invalidated on Business server. Tap Refresh to sync.")
+                                    viewModel.notifyMessage("Invalidated & synced")
                                 }.onFailure { err ->
                                     viewModel.notifyMessage("Business invalidation rejected: ${err.message}")
                                 }
@@ -537,7 +537,7 @@ private fun RateBookRoot(
                                     context, prod, dateEpochDay, costPaise, unit, supplier, invoice, notes
                                 )
                                 res.onSuccess {
-                                    viewModel.notifyMessage("Saved to Business server. Tap Refresh to sync.")
+                                    viewModel.notifyMessage("Saved & synced")
                                     scope.launch(kotlinx.coroutines.Dispatchers.Main) { navController.popBackStack() }
                                 }.onFailure { err ->
                                     viewModel.notifyMessage("Business write rejected: ${err.message}")
@@ -563,7 +563,7 @@ private fun RateBookRoot(
                                     context, productId, dateEpochDay, costPaise, unit, supplier, invoice, notes
                                 )
                                 res.onSuccess {
-                                    viewModel.notifyMessage("Saved to Business server. Tap Refresh to sync.")
+                                    viewModel.notifyMessage("Saved & synced")
                                     scope.launch(kotlinx.coroutines.Dispatchers.Main) { navController.popBackStack() }
                                 }.onFailure { err ->
                                     viewModel.notifyMessage("Business write rejected: ${err.message}")
